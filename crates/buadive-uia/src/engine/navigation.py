@@ -60,6 +60,21 @@ def hypr_window(client, action):
         hypr(f'window.fullscreen({{{selector},mode="{mode}",action="{state}"}})')
 
 
+def niri_window(client, action):
+    wid = client.get("id")
+    if type(wid) is not int or wid <= 0:
+        raise ValueError("Invalid Niri window id")
+    if action == "Focus":
+        run("niri", "msg", "action", "focus-window", "--id", str(wid))
+    elif action == "Close":
+        run("niri", "msg", "action", "close-window", "--id", str(wid))
+    elif action in ("Maximize", "Restore"):
+        run("niri", "msg", "action", "focus-window", "--id", str(wid))
+        run("niri", "msg", "action", "maximize-column")
+    else:
+        raise RuntimeError(f"Niri does not expose {action} for windows")
+
+
 def launch_menu():
     import shutil
 
@@ -105,6 +120,7 @@ def desktop_action(args):
         raise ValueError("Focus the window by title before changing its layout")
     de = os.getenv("XDG_CURRENT_DESKTOP", "").lower()
     hyprland = bool(os.getenv("HYPRLAND_INSTANCE_SIGNATURE"))
+    niri = bool(os.getenv("NIRI_SOCKET"))
     sway = bool(os.getenv("SWAYSOCK"))
     if op == "launcher":
         if "gnome" in de:
@@ -151,6 +167,73 @@ def desktop_action(args):
             legacy,
             "mon:" + short if op == "move_monitor" else short,
         )
+    if niri:
+        if op == "workspace":
+            run("niri", "msg", "action", "focus-workspace", str(workspace))
+            workspaces = json.loads(run("niri", "msg", "--json", "workspaces"))
+            focused = next((w for w in workspaces if w.get("is_focused")), None)
+            active = focused.get("idx") if focused else None
+            if active != workspace:
+                raise RuntimeError(f"Expected workspace {workspace}, active workspace is {active}")
+            return
+        if op == "next_workspace":
+            run("niri", "msg", "action", "focus-workspace-down")
+            return
+        if op == "previous_workspace":
+            run("niri", "msg", "action", "focus-workspace-up")
+            return
+        if op == "move_to_workspace":
+            run("niri", "msg", "action", "move-window-to-workspace", "--focus", "false", str(workspace))
+            return
+        if op == "resize":
+            if dx:
+                run("niri", "msg", "action", "set-window-width", "--", f"{dx:+d}")
+            if dy:
+                run("niri", "msg", "action", "set-window-height", "--", f"{dy:+d}")
+            return
+        if op == "move":
+            run("niri", "msg", "action", "move-floating-window", f"--x={dx:+d}", f"--y={dy:+d}")
+            return
+        if op == "fullscreen":
+            run("niri", "msg", "action", "fullscreen-window")
+            return
+        if op == "toggle_float":
+            run("niri", "msg", "action", "toggle-window-floating")
+            return
+        cmd = {
+            "focus_direction": {
+                "left": "focus-column-left",
+                "right": "focus-column-right",
+                "up": "focus-window-up",
+                "down": "focus-window-down",
+            },
+            "move_tile": {
+                "left": "move-column-left",
+                "right": "move-column-right",
+                "up": "move-window-up",
+                "down": "move-window-down",
+            },
+            "swap_tile": {
+                "left": "swap-window-left",
+                "right": "swap-window-right",
+                "up": "move-window-up",
+                "down": "move-window-down",
+            },
+            "focus_monitor": {
+                "left": "focus-monitor-left",
+                "right": "focus-monitor-right",
+                "up": "focus-monitor-up",
+                "down": "focus-monitor-down",
+            },
+            "move_monitor": {
+                "left": "move-window-to-monitor-left",
+                "right": "move-window-to-monitor-right",
+                "up": "move-window-to-monitor-up",
+                "down": "move-window-to-monitor-down",
+            },
+        }[op][direction]
+        run("niri", "msg", "action", cmd)
+        return
     if sway or os.getenv("I3SOCK"):
         if op == "resize":
             commands = [

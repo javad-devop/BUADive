@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -18,8 +18,8 @@ pub use platform::{independent_score_tap, independent_tap};
 
 pub use platform::{
     draw_paced, foreground_window_rect, hold_key, hover_point, manage_window_hwnd, mouse_click,
-    mouse_drag_cancellable, mouse_drag_drop_tracked, mouse_scroll, relative_move, send_hotkey,
-    type_unicode_text, window_tap,
+    mouse_drag_cancellable, mouse_drag_drop_tracked, mouse_multi_drag_drop_tracked, mouse_scroll,
+    relative_move, send_hotkey, type_unicode_text, window_tap,
 };
 
 static SYNTHETIC_POINTER_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -134,10 +134,13 @@ impl EaseCurve {
 
 /// Enforces pointer-independent mode cleanly (DIVE2.md §Desktop): never silently moves the
 /// user's physical OS mouse when `pointer_independent_mode` is enabled.
-pub fn ensure_foreground_pointer_allowed(pointer_independent_mode: bool, action: &str) -> Result<()> {
+pub fn ensure_foreground_pointer_allowed(
+    pointer_independent_mode: bool,
+    action: &str,
+) -> Result<()> {
     if pointer_independent_mode {
         return Err(anyhow!(
-            "Pointer-independent mode is enabled: '{}' requires moving the real pointer. Enable foreground pointer gestures in Settings to allow it.",
+            "Pointer-independent mode is enabled: '{}' requires moving the real pointer. To allow it, turn off Keep my mouse free in Settings > Controls.",
             action
         ));
     }
@@ -456,7 +459,13 @@ pub fn catmull_rom_resample(pts: &[(i32, i32)], spacing_px: f64) -> Vec<(i32, i3
 }
 
 /// Generates a closed smooth circle/ellipse polyline around `(cx, cy)`.
-pub fn generate_ellipse_points(cx: i32, cy: i32, rx: i32, ry: i32, segments: usize) -> Vec<(i32, i32)> {
+pub fn generate_ellipse_points(
+    cx: i32,
+    cy: i32,
+    rx: i32,
+    ry: i32,
+    segments: usize,
+) -> Vec<(i32, i32)> {
     let segs = segments.clamp(12, 96);
     (0..=segs)
         .map(|i| {
@@ -494,12 +503,22 @@ pub fn generate_arc_points(
 }
 
 /// Generates a closed N-pointed star polyline around `(cx, cy)`.
-pub fn generate_star_points(cx: i32, cy: i32, r_outer: i32, r_inner: i32, tips: usize) -> Vec<(i32, i32)> {
+pub fn generate_star_points(
+    cx: i32,
+    cy: i32,
+    r_outer: i32,
+    r_inner: i32,
+    tips: usize,
+) -> Vec<(i32, i32)> {
     let n = tips.clamp(3, 16);
     let total = n * 2;
     let mut pts = Vec::with_capacity(total + 1);
     for i in 0..=total {
-        let r = if i % 2 == 0 { r_outer as f64 } else { r_inner as f64 };
+        let r = if i % 2 == 0 {
+            r_outer as f64
+        } else {
+            r_inner as f64
+        };
         let theta = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * (i as f64) / (n as f64);
         pts.push((
             (cx as f64 + r * theta.cos()).round() as i32,
@@ -549,7 +568,10 @@ mod tests {
         assert_eq!(steps.len(), 28);
         assert_eq!(steps.iter().map(|p| p.0).sum::<i32>(), 317);
         assert_eq!(steps.iter().map(|p| p.1).sum::<i32>(), -149);
-        assert_eq!(EaseCurve::from_str_loose("ease_in_out"), EaseCurve::EaseInOut);
+        assert_eq!(
+            EaseCurve::from_str_loose("ease_in_out"),
+            EaseCurve::EaseInOut
+        );
 
         assert!(ensure_foreground_pointer_allowed(true, "drag").is_err());
         assert!(ensure_foreground_pointer_allowed(false, "drag").is_ok());
@@ -568,9 +590,15 @@ mod tests {
         assert_eq!(split_combo("arrowleft").unwrap(), vec!["left"]);
         assert_eq!(split_combo("ArrowRight").unwrap(), vec!["right"]);
         assert_eq!(split_combo("ctrl+arrow_up").unwrap(), vec!["ctrl", "up"]);
-        assert_eq!(split_combo("shift+arrowdown").unwrap(), vec!["shift", "down"]);
+        assert_eq!(
+            split_combo("shift+arrowdown").unwrap(),
+            vec!["shift", "down"]
+        );
         assert_eq!(split_combo("spacebar").unwrap(), vec!["space"]);
-        assert_eq!(split_combo("ctrl+page_down").unwrap(), vec!["ctrl", "pagedown"]);
+        assert_eq!(
+            split_combo("ctrl+page_down").unwrap(),
+            vec!["ctrl", "pagedown"]
+        );
     }
 }
 

@@ -1,9 +1,9 @@
 use crate::AppCommand;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use tokio::sync::{broadcast, Notify};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use tokio::sync::{Notify, broadcast};
 
 /// Formal priority ordering so Stop and voice corrections NEVER wait behind screenshots or compaction.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -52,6 +52,9 @@ fn default_true_bool() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SteerEvent {
     pub source: SteerSource,
+    /// Physical user pointer and window when this request arrived. Never serialize to traces.
+    #[serde(skip)]
+    pub pointer: Option<(i32, i32, isize)>,
     #[serde(default)]
     pub session: Option<u64>,
     /// A mic session can contain several independent utterances.
@@ -105,6 +108,7 @@ impl SteerEvent {
         let text = full.into();
         let provisional_tail = text.clone();
         Self {
+            pointer: None,
             session: None,
             utterance: None,
             revision: 1,
@@ -132,6 +136,7 @@ impl SteerEvent {
         let text = full.into();
         let stable_prefix = text.clone();
         Self {
+            pointer: None,
             session: None,
             utterance: None,
             revision: 1,
@@ -162,6 +167,7 @@ impl SteerEvent {
         let text = full.into();
         let stable_prefix = text.clone();
         Self {
+            pointer: None,
             session: None,
             utterance: None,
             revision,
@@ -189,6 +195,7 @@ impl SteerEvent {
         let text = full.into();
         let provisional_tail = text.clone();
         Self {
+            pointer: None,
             session: None,
             utterance: None,
             revision: 1,
@@ -216,6 +223,7 @@ impl SteerEvent {
         let text = full.into();
         let stable_prefix = text.clone();
         Self {
+            pointer: None,
             session: None,
             utterance: None,
             revision: 1,
@@ -243,6 +251,7 @@ impl SteerEvent {
         let text = diff.into();
         let word_count = text.split_whitespace().count();
         Self {
+            pointer: None,
             session: None,
             utterance: None,
             revision: 0,
@@ -270,6 +279,7 @@ impl SteerEvent {
         let raw_s = raw.into();
         let wc = raw_s.split_whitespace().count();
         Self {
+            pointer: None,
             session: None,
             utterance: None,
             revision: 0,
@@ -397,10 +407,15 @@ impl SteerEvent {
     }
 
     pub fn extends(&self, earlier: &Self) -> bool {
-        !earlier.is_final && self.utterance.is_some()
-            && self.utterance == earlier.utterance && self.session == earlier.session
+        !earlier.is_final
+            && self.utterance.is_some()
+            && self.utterance == earlier.utterance
+            && self.session == earlier.session
             && self.word_count > earlier.word_count
-            && earlier.text.split_whitespace().zip(self.text.split_whitespace())
+            && earlier
+                .text
+                .split_whitespace()
+                .zip(self.text.split_whitespace())
                 .all(|(a, b)| a.eq_ignore_ascii_case(b))
     }
 
@@ -415,9 +430,82 @@ impl SteerEvent {
     }
 }
 
+/// A complete pointing question can consist entirely of words the recognizer
+/// normally ignores individually ("what", "does", "this", "mean").
+pub fn pointing_question(request: &str) -> bool {
+    let normalized = request
+        .to_ascii_lowercase()
+        .replace('’', "'")
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    // Dictating a question into another app must not turn the dictation
+    // into a request to inspect whatever the user happens to be pointing at.
+    let mut words = normalized.as_str();
+    while let Some(rest) = [
+        "yo ",
+        "hey dive ",
+        "hey ",
+        "dive ",
+        "ok ",
+        "okay ",
+        "so ",
+        "can you ",
+        "could you ",
+        "please ",
+        "tell me ",
+        "show me ",
+        "actually ",
+    ]
+    .iter()
+    .find_map(|prefix| words.strip_prefix(prefix))
+    {
+        words = rest;
+    }
+    [
+        "what does this",
+        "what is this",
+        "what this is",
+        "what this means",
+        "what's this",
+        "whats this",
+        "what does that",
+        "what is that",
+        "what's that",
+        "explain this",
+        "explain that",
+        "what am i pointing",
+        "what i'm pointing",
+        "what i am pointing",
+        "what am i hovering",
+        "what's under my",
+        "what is under my",
+        "what does the item under my",
+        "explain what i'm pointing",
+        "explain what's under my",
+        "what are these",
+        "what does the control under my",
+        "where i'm pointing",
+        "where i am pointing",
+        "what does it mean here",
+        "about this",
+        "read this",
+    ]
+    .iter()
+    .any(|phrase| {
+        words
+            .strip_prefix(phrase)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(' '))
+    })
+}
+
+type PointReader = dyn Fn(&str) -> Option<(i32, i32, isize)> + Send + Sync;
+
 /// Coordinates real-time mid-flight steers and instant emergency abort across UI, Voice, UIA, and Agent.
 #[derive(Clone)]
 pub struct SteeringHub {
+    point_reader: Option<Arc<PointReader>>,
     tx: broadcast::Sender<SteerEvent>,
     app_tx: broadcast::Sender<AppCommand>,
     cancel_flag: Arc<AtomicBool>,
@@ -444,6 +532,7 @@ impl SteeringHub {
         let (tx, _) = broadcast::channel(256);
         let (app_tx, _) = broadcast::channel(16);
         Self {
+            point_reader: None,
             tx,
             app_tx,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -464,11 +553,27 @@ impl SteeringHub {
         self.tx.subscribe()
     }
 
-    pub fn send(&self, event: SteerEvent) {
+    pub fn with_point_reader(
+        mut self,
+        reader: impl Fn(&str) -> Option<(i32, i32, isize)> + Send + Sync + 'static,
+    ) -> Self {
+        self.point_reader = Some(Arc::new(reader));
+        self
+    }
+
+    pub fn send(&self, mut event: SteerEvent) {
+        if event.is_user_intent() && event.text_changed && event.pointer.is_none() {
+            event.pointer = self
+                .point_reader
+                .as_ref()
+                .and_then(|read| read(&event.text));
+        }
         #[cfg(target_os = "linux")]
         let event = {
             let mut event = event;
-            event.queued_epoch.get_or_insert_with(|| self.cancel_epoch());
+            event
+                .queued_epoch
+                .get_or_insert_with(|| self.cancel_epoch());
             event
         };
         let _ = self.tx.send(event);
@@ -481,7 +586,9 @@ impl SteeringHub {
 
     /// Returns false when nothing is listening, as in a command-line run without the app window.
     pub fn send_app_commands(&self, commands: &[AppCommand]) -> bool {
-        commands.iter().all(|command| self.app_tx.send(*command).is_ok())
+        commands
+            .iter()
+            .all(|command| self.app_tx.send(*command).is_ok())
     }
 
     #[cfg(target_os = "linux")]
@@ -585,7 +692,10 @@ impl SteeringHub {
 #[test]
 fn app_commands_do_not_reach_the_agent_or_cancel_a_task() {
     let hub = SteeringHub::new();
-    assert!(!hub.send_app_commands(&[AppCommand::HideNotch]), "no app to carry it out");
+    assert!(
+        !hub.send_app_commands(&[AppCommand::HideNotch]),
+        "no app to carry it out"
+    );
     let mut agent = hub.subscribe();
     let mut app = hub.subscribe_app_commands();
     assert!(hub.send_app_commands(&[AppCommand::StopListening, AppCommand::HideNotch]));
@@ -607,16 +717,22 @@ fn stop_wakes_waiters_and_invalidates_older_speech() {
     assert_ne!(before, hub.cancel_epoch());
 }
 
-
 #[test]
 fn continuations_exclude_corrections_and_fresh_utterances() {
     let first = SteerEvent::voice_partial("Open YouTube and", "Open YouTube and", 3)
-        .in_session(1).in_utterance(2);
-    let more = SteerEvent::voice_final("open youtube and search", 4).in_session(1).in_utterance(2);
+        .in_session(1)
+        .in_utterance(2);
+    let more = SteerEvent::voice_final("open youtube and search", 4)
+        .in_session(1)
+        .in_utterance(2);
     assert!(more.extends(&first));
     assert!(!more.in_utterance(3).extends(&first));
-    assert!(!SteerEvent::voice_final("Open Spotify and search", 4)
-        .in_session(1).in_utterance(2).extends(&first));
+    assert!(
+        !SteerEvent::voice_final("Open Spotify and search", 4)
+            .in_session(1)
+            .in_utterance(2)
+            .extends(&first)
+    );
 }
 
 #[test]
@@ -635,7 +751,10 @@ fn provisional_revision_replaces_tail_without_erasing_stable_prefix() {
     ev.apply_provisional_revision("find Niko Omilana's most popular video", 3, true);
     assert!(ev.is_final);
     assert!(ev.provisional_tail.is_empty());
-    assert_eq!(ev.text, "Open YouTube. find Niko Omilana's most popular video");
+    assert_eq!(
+        ev.text,
+        "Open YouTube. find Niko Omilana's most popular video"
+    );
     assert!(ControlPriority::EmergencyStop < ControlPriority::CorrectionOrHold);
     assert!(ControlPriority::DesktopExecution < ControlPriority::VisualCapture);
 }
@@ -670,8 +789,55 @@ fn stop_invalidates_queued_commands_even_after_reset() {
     hub.send(SteerEvent::voice_final("open files", 2));
     hub.request_cancel();
     hub.reset_for_run();
-    assert_ne!(rx.try_recv().unwrap().queued_epoch, Some(hub.cancel_epoch()));
+    assert_ne!(
+        rx.try_recv().unwrap().queued_epoch,
+        Some(hub.cancel_epoch())
+    );
     assert_eq!(rx.try_recv().unwrap().signal, SteerSignal::Stop);
     hub.send(SteerEvent::text_final("new command", 2));
-    assert_eq!(rx.try_recv().unwrap().queued_epoch, Some(hub.cancel_epoch()));
+    assert_eq!(
+        rx.try_recv().unwrap().queued_epoch,
+        Some(hub.cancel_epoch())
+    );
+}
+
+#[test]
+fn pointer_is_bound_to_the_request_not_background_events_or_serialized_history() {
+    let hub = SteeringHub::new().with_point_reader(|_| Some((-300, 58, 7)));
+    let mut rx = hub.subscribe();
+    hub.send(SteerEvent::dom_change("unrelated"));
+    hub.send(SteerEvent::voice_final("what is this?", 3));
+    assert!(rx.try_recv().unwrap().pointer.is_none());
+    let question = rx.try_recv().unwrap();
+    assert_eq!(question.pointer, Some((-300, 58, 7)));
+    assert!(
+        serde_json::to_value(question)
+            .unwrap()
+            .get("pointer")
+            .is_none()
+    );
+}
+
+#[test]
+fn casual_pointing_and_unrelated_requests() {
+    for text in [
+        "Yo what does this mean?",
+        "Hey, what's this?",
+        "What am I pointing at?",
+        "Explain this warning",
+        "Could you please tell me what this is?",
+        "Hey Dive, what am I hovering over?",
+    ] {
+        assert!(pointing_question(text), "{text}");
+    }
+    for text in [
+        "open settings",
+        "what's the weather",
+        "what is thistle",
+        "move the cursor",
+        "type what does this mean into Notepad",
+        "search for how to read this file",
+    ] {
+        assert!(!pointing_question(text), "{text}");
+    }
 }

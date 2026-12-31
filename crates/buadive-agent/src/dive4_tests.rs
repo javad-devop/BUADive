@@ -2,7 +2,7 @@
 //! The last event we can observe here is gate approval, not a visible application effect.
 use crate::{
     agenda,
-    controller::{decide, ControllerDecision},
+    controller::{ControllerDecision, decide},
     gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict},
 };
 use buadive_core::SteerEvent;
@@ -190,7 +190,10 @@ fn d41_unchanged_final_shortened_hypothesis_target_suffix_and_late_token_fence()
             got: old_gen,
         }
     );
-    assert_eq!(gate.check_intent_generation(new_gen, new_gen), GateVerdict::Allow);
+    assert_eq!(
+        gate.check_intent_generation(new_gen, new_gen),
+        GateVerdict::Allow
+    );
 }
 
 #[test]
@@ -208,7 +211,9 @@ fn acknowledgement_does_not_interrupt_a_drawing() {
     );
     assert!(agenda::is_standalone_acknowledgment("Thank you."));
     // Dictated courtesy phrases inside a draft command are preserved!
-    assert!(!agenda::is_standalone_acknowledgment("Draft a reply saying thank you."));
+    assert!(!agenda::is_standalone_acknowledgment(
+        "Draft a reply saying thank you."
+    ));
 }
 
 #[test]
@@ -216,7 +221,9 @@ fn d42_profile_repeat_deduplicates_scroll_repeat_runs_twice_and_tab_switch_inval
     use crate::task_record::{DraftKind, SendAuthVerdict, TaskRecord};
 
     // 1. Four repeated "my profile" requests while link is pending stay on ONE task & ONE navigation!
-    let p1 = SteerEvent::voice_final("Open my profile.", 3).in_session(2).in_utterance(1);
+    let p1 = SteerEvent::voice_final("Open my profile.", 3)
+        .in_session(2)
+        .in_utterance(1);
     for (uid, phrase) in [
         (2, "My profile."),
         (3, "Click my profile."),
@@ -244,11 +251,18 @@ fn d42_profile_repeat_deduplicates_scroll_repeat_runs_twice_and_tab_switch_inval
     assert_eq!(occ2, 2);
 
     // 3. Dictating "Thank you." into an open pending reply slot fills the draft verbatim!
-    let reply_open = SteerEvent::voice_final("Comment", 1).in_session(3).in_utterance(1);
+    let reply_open = SteerEvent::voice_final("Comment", 1)
+        .in_session(3)
+        .in_utterance(1);
     let mut draft_rec = TaskRecord::from_utterance(&reply_open);
-    let thanks_body = SteerEvent::voice_final("Thank you.", 2).in_session(3).in_utterance(2);
+    let thanks_body = SteerEvent::voice_final("Thank you.", 2)
+        .in_session(3)
+        .in_utterance(2);
     assert!(draft_rec.try_fill_pending_draft(&thanks_body));
-    assert_eq!(draft_rec.draft.as_ref().unwrap().text.as_deref(), Some("Thank you."));
+    assert_eq!(
+        draft_rec.draft.as_ref().unwrap().text.as_deref(),
+        Some("Thank you.")
+    );
 
     // 4. Changing browser tabs in the SAME window (identical HWND!) invalidates edit/send binding!
     draft_rec.bind_target_context(
@@ -259,7 +273,11 @@ fn d42_profile_repeat_deduplicates_scroll_repeat_runs_twice_and_tab_switch_inval
         Some("https://www.linkedin.com/feed/".into()),
         Some("reply_editor_3".into()),
     );
-    draft_rec.set_draft(DraftKind::Comment, "Thank you.", Some("reply_editor_3".into()));
+    draft_rec.set_draft(
+        DraftKind::Comment,
+        "Thank you.",
+        Some("reply_editor_3".into()),
+    );
     let still_valid = draft_rec.observe_live_context(
         777, // SAME browser HWND!
         Some("Ali"),
@@ -267,7 +285,10 @@ fn d42_profile_repeat_deduplicates_scroll_repeat_runs_twice_and_tab_switch_inval
         Some("GitHub"),
         None,
     );
-    assert!(!still_valid, "tab/site change within same HWND must invalidate binding");
+    assert!(
+        !still_valid,
+        "tab/site change within same HWND must invalidate binding"
+    );
     assert!(matches!(
         draft_rec.authorize_standalone_send(777, Some("Ali")),
         SendAuthVerdict::TargetInvalidated { .. }
@@ -321,19 +342,22 @@ fn scroll_lands_in_focused_popup_despite_dense_sidebar() {
 }
 
 #[test]
-fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_editor_binds_safely() {
+fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_editor_binds_safely()
+ {
     use crate::controller::{decide_with_context, resolve_nested_reply_editor};
-    use crate::fixture::{Dive4Fixture, FixtureScene, FIXTURE_HWND};
+    use crate::fixture::{Dive4Fixture, FIXTURE_HWND, FixtureScene};
     use crate::task_record::{
         EditorRollbackDecision, NestedEditorBinding, TaskRecord, VerifiedScrollTarget,
     };
-    use crate::verify::{verify_panel_scroll, PanelScrollOutcome};
+    use crate::verify::{PanelScrollOutcome, verify_panel_scroll};
     use buadive_uia::{Rect, UiNode, UiSnapshot};
 
     // 1. Contextual "More down." resolves locally ONLY when a verified scroll panel exists!
     let fx_popup = Dive4Fixture::new(FixtureScene::SwitcherPopupOpen { mirrored: false });
     let snap_popup = fx_popup.snapshot();
-    let more_down = SteerEvent::voice_final("More down.", 2).in_session(1).in_utterance(1);
+    let more_down = SteerEvent::voice_final("More down.", 2)
+        .in_session(1)
+        .in_utterance(1);
     assert!(
         !matches!(
             decide_with_context(&more_down, Some(&snap_popup), None, None),
@@ -370,21 +394,23 @@ fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_
 
     // 2. Unresolved panel with require_panel=true NEVER substitutes window_center!
     let mut empty_snap = UiSnapshot::default();
-    empty_snap.window.rect = Rect { left: -1920, top: 0, right: 0, bottom: 1080 }; // negative monitor!
-    assert!(crate::executor::resolve_scroll_target_detailed(
-        &empty_snap,
-        None,
-        None,
-        None,
-        true,
-        None,
-    )
-    .is_err());
+    empty_snap.window.rect = Rect {
+        left: -1920,
+        top: 0,
+        right: 0,
+        bottom: 1080,
+    }; // negative monitor!
+    assert!(
+        crate::executor::resolve_scroll_target_detailed(&empty_snap, None, None, None, true, None,)
+            .is_err()
+    );
 
     // 3. Unique menu link ("Your profile") resolves locally for "Click my profile." (0 planner calls!)
     let fx_prof = Dive4Fixture::new(FixtureScene::ProfileMenuOpen);
     let snap_prof = fx_prof.snapshot();
-    let click_prof = SteerEvent::voice_final("Click my profile.", 3).in_session(1).in_utterance(2);
+    let click_prof = SteerEvent::voice_final("Click my profile.", 3)
+        .in_session(1)
+        .in_utterance(2);
     match decide_with_context(&click_prof, Some(&snap_prof), None, None) {
         ControllerDecision::ExecuteLocal { tool, args, .. } => {
             assert_eq!(tool, "click");
@@ -395,13 +421,23 @@ fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_
 
     // 4. Panel-scoped scroll verification ignores background feed movement behind static popup
     //    and distinguishes MissedTarget vs AtBoundary vs Moved!
-    let panel_rect = Rect { left: 1420, top: 180, right: 1740, bottom: 564 };
+    let panel_rect = Rect {
+        left: 1420,
+        top: 180,
+        right: 1740,
+        bottom: 564,
+    };
     let mut after_bg_only = snap_popup.clone();
     after_bg_only.nodes.push(UiNode {
         id: "bg99".into(),
         role: "text".into(),
         name: "Animated Background Video Tick 42".into(),
-        rect: Rect { left: 100, top: 100, right: 900, bottom: 500 },
+        rect: Rect {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 500,
+        },
         is_enabled: true,
         ..Default::default()
     });
@@ -414,9 +450,20 @@ fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_
         PanelScrollOutcome::AtBoundary { .. }
     ));
     let mut fx_moved = Dive4Fixture::new(FixtureScene::SwitcherPopupOpen { mirrored: false });
-    let _ = fx_moved.apply_input(FIXTURE_HWND, "scroll", &serde_json::json!({"direction": "down"}));
+    let _ = fx_moved.apply_input(
+        FIXTURE_HWND,
+        "scroll",
+        &serde_json::json!({"direction": "down"}),
+    );
     assert!(matches!(
-        verify_panel_scroll(&snap_popup, &fx_moved.snapshot(), panel_rect, "down", false, 0),
+        verify_panel_scroll(
+            &snap_popup,
+            &fx_moved.snapshot(),
+            panel_rect,
+            "down",
+            false,
+            0
+        ),
         PanelScrollOutcome::Moved { .. }
     ));
 
@@ -424,9 +471,14 @@ fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_
     //    and rollback restores prior text ONLY if unmodified while preserving user edits!
     let fx_reply = Dive4Fixture::new(FixtureScene::NestedReplyEditors);
     let snap_reply = fx_reply.snapshot();
-    let chosen = resolve_nested_reply_editor(&snap_reply, Some("target_author"), Some("@target_author"))
-        .expect("should resolve nested reply editor");
-    assert!(chosen.id.ends_with("e3"), "picked main editor {} instead of nested reply e3", chosen.id);
+    let chosen =
+        resolve_nested_reply_editor(&snap_reply, Some("target_author"), Some("@target_author"))
+            .expect("should resolve nested reply editor");
+    assert!(
+        chosen.id.ends_with("e3"),
+        "picked main editor {} instead of nested reply e3",
+        chosen.id
+    );
 
     let mut rec = TaskRecord::from_utterance(&click_prof);
     rec.bind_nested_editor(NestedEditorBinding {
@@ -441,7 +493,11 @@ fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_
         valid: true,
     });
     assert_eq!(
-        rec.evaluate_editor_rollback(FIXTURE_HWND, Some("https://www.linkedin.com/feed/"), "Great post!"),
+        rec.evaluate_editor_rollback(
+            FIXTURE_HWND,
+            Some("https://www.linkedin.com/feed/"),
+            "Great post!"
+        ),
         EditorRollbackDecision::RestorePrior(String::new())
     );
     // If user edited the draft, preserve user edit!
@@ -465,8 +521,8 @@ fn d43_more_down_reuses_verified_panel_profile_link_resolves_locally_and_nested_
 #[test]
 fn d44_delayed_toggle_yields_one_click_analytics_verifies_locally_and_dedup_blocks_repeat_images() {
     use crate::verify::{
-        select_evidence_level, verify_analytics_metric_present, verify_delayed_toggle,
         ActionObservationTag, EvidenceLevel, ExpectedEffect, ImageDeduplicator,
+        select_evidence_level, verify_analytics_metric_present, verify_delayed_toggle,
     };
     use buadive_core::VerificationState;
     use buadive_uia::{Rect, UiNode, UiSnapshot};
@@ -479,7 +535,12 @@ fn d44_delayed_toggle_yields_one_click_analytics_verifies_locally_and_dedup_bloc
         role: "chk".into(),
         name: "Like".into(),
         state: Some("unchecked".into()),
-        rect: Rect { left: 400, top: 500, right: 480, bottom: 540 },
+        rect: Rect {
+            left: 400,
+            top: 500,
+            right: 480,
+            bottom: 540,
+        },
         is_enabled: true,
         ..Default::default()
     });
@@ -542,15 +603,21 @@ fn d44_delayed_toggle_yields_one_click_analytics_verifies_locally_and_dedup_bloc
     // 3. Duplicate image in unchanged context is suppressed; account switch never reuses crop!
     let mut dedup = ImageDeduplicator::new();
     assert!(dedup.should_send("acct-1", 1001, 0xABCD));
-    assert!(!dedup.should_send("acct-1", 1001, 0xABCD), "must not resend identical unchanged image");
-    assert!(dedup.should_send("acct-1", 1002, 0xABCD), "new DOM context may resend");
+    assert!(
+        !dedup.should_send("acct-1", 1001, 0xABCD),
+        "must not resend identical unchanged image"
+    );
+    assert!(
+        dedup.should_send("acct-1", 1002, 0xABCD),
+        "new DOM context may resend"
+    );
     assert!(!dedup.can_reuse_crop_for_account("acct-1", "acct-2"));
 }
 
 #[test]
 fn d45_streaming_dispatches_safe_bound_actions_before_eof_holds_risky_ones_and_never_replays() {
     use crate::fixture::{Dive4Fixture, FixtureScene};
-    use crate::plan_guard::{is_safe_early_stream_action, WindowPinnedStreamGuard};
+    use crate::plan_guard::{WindowPinnedStreamGuard, is_safe_early_stream_action};
     use buadive_providers::{PlannedStep, StreamParseEvent, StreamingActionParser};
     use serde_json::json;
 
@@ -588,9 +655,11 @@ fn d45_streaming_dispatches_safe_bound_actions_before_eof_holds_risky_ones_and_n
     let rev = gate.next_plan_revision();
     let mut pin_guard = WindowPinnedStreamGuard::new(snap_prof.window.hwnd);
 
-    assert!(parser
-        .push_chunk(r#"{"steps":[{"tool":"scroll","args":{"direc"#)
-        .is_empty());
+    assert!(
+        parser
+            .push_chunk(r#"{"steps":[{"tool":"scroll","args":{"direc"#)
+            .is_empty()
+    );
     let chunk2 = parser.push_chunk(
         r#"tion":"down","amount":5}},{"tool":"open_url","args":{"url":"https://github.com/fixture"}}"#,
     );
@@ -671,7 +740,10 @@ fn d46_opt_in_flags_default_off_ril_escapes_draft_graphemes_focus_and_compaction
         intent_generation: 2,
         current_text_len_chars: 0,
     };
-    assert_eq!(ds.push_chunk("re\u{0301}sume", &live), DraftChunkDecision::Emit("re\u{0301}sum".into()));
+    assert_eq!(
+        ds.push_chunk("re\u{0301}sume", &live),
+        DraftChunkDecision::Emit("re\u{0301}sum".into())
+    );
     live.current_text_len_chars = 6;
     live.has_focus = false; // focus changes mid-draft!
     assert_eq!(
@@ -693,24 +765,66 @@ fn d46_opt_in_flags_default_off_ril_escapes_draft_graphemes_focus_and_compaction
 
 #[test]
 fn competing_insights_scopes_wait_for_the_video_qualifier() {
-    use crate::controller::{decide, ControllerDecision};
-    use buadive_uia::{UiNode, UiSnapshot, UiLayer, Rect};
-    let menu = UiNode { id:"e34".into(), role:"menu".into(), name:"Insights".into(),
-        layer:Some(UiLayer::Menu), is_enabled:true, rect:Rect { left:1,top:1,right:100,bottom:40 }, ..Default::default() };
-    let card = UiNode { id:"e62".into(), role:"link".into(), name:"Go to video insights".into(),
-        value:Some("https://studio.youtube.com/video/abc/analytics/tab-overview".into()), layer:None, ..menu.clone() };
-    let snap = UiSnapshot { nodes:vec![menu, UiNode { name:"Latest video performance".into(), ..Default::default() }, card], ..Default::default() };
+    use crate::controller::{ControllerDecision, decide};
+    use buadive_uia::{Rect, UiLayer, UiNode, UiSnapshot};
+    let menu = UiNode {
+        id: "e34".into(),
+        role: "menu".into(),
+        name: "Insights".into(),
+        layer: Some(UiLayer::Menu),
+        is_enabled: true,
+        rect: Rect {
+            left: 1,
+            top: 1,
+            right: 100,
+            bottom: 40,
+        },
+        ..Default::default()
+    };
+    let card = UiNode {
+        id: "e62".into(),
+        role: "link".into(),
+        name: "Go to video insights".into(),
+        value: Some("https://studio.youtube.com/video/abc/analytics/tab-overview".into()),
+        layer: None,
+        ..menu.clone()
+    };
+    let snap = UiSnapshot {
+        nodes: vec![
+            menu,
+            UiNode {
+                name: "Latest video performance".into(),
+                ..Default::default()
+            },
+            card,
+        ],
+        ..Default::default()
+    };
     let partial = SteerEvent::voice_partial("Can you click insights?", "insights", 4);
-    assert!(matches!(decide(&partial, Some(&snap), None), ControllerDecision::WaitForSpeech {..}));
+    assert!(matches!(
+        decide(&partial, Some(&snap), None),
+        ControllerDecision::WaitForSpeech { .. }
+    ));
     let mid_partial = SteerEvent::voice_partial(
         "Can you click insights for this latest?",
         "for this latest?",
         7,
     );
-    assert!(matches!(decide(&mid_partial, Some(&snap), None), ControllerDecision::WaitForSpeech {..}));
-    for (goal,id) in [("Can you click insights?", "e34"), ("Can you click insights for this latest performing video?", "e62")] {
-        let ev = SteerEvent::voice_final(goal,goal.split_whitespace().count());
-        assert!(matches!(decide(&ev, Some(&snap), None), ControllerDecision::ExecuteLocal {args,..} if args["id"] == id));
+    assert!(matches!(
+        decide(&mid_partial, Some(&snap), None),
+        ControllerDecision::WaitForSpeech { .. }
+    ));
+    for (goal, id) in [
+        ("Can you click insights?", "e34"),
+        (
+            "Can you click insights for this latest performing video?",
+            "e62",
+        ),
+    ] {
+        let ev = SteerEvent::voice_final(goal, goal.split_whitespace().count());
+        assert!(
+            matches!(decide(&ev, Some(&snap), None), ControllerDecision::ExecuteLocal {args,..} if args["id"] == id)
+        );
     }
 }
 
@@ -723,36 +837,55 @@ fn live_reply_binding_does_not_clear_or_submit_the_wrong_draft() {
     assert_eq!(args["id"], scene.nodes[2].id);
     assert!(crate::controller::bind_reply_draft("reply to @different", &scene, &mut args).is_err());
     args["press_enter"] = true.into();
-    assert!(crate::controller::bind_reply_draft("reply to @target_author", &scene, &mut args).is_err());
+    assert!(
+        crate::controller::bind_reply_draft("reply to @target_author", &scene, &mut args).is_err()
+    );
 }
 
 #[test]
 fn recorded_v4_session_sequences_route_through_steerer_agenda_and_controller() {
-    use crate::controller::{decide, ControllerDecision, EvidenceNeed};
+    use crate::controller::{ControllerDecision, EvidenceNeed, decide};
     use buadive_uia::{Rect, UiNode, UiSnapshot};
 
     // 1. Split drawing after destructive erase: erase is flagged destructive, fragment merges cleanly.
-    assert!(agenda::is_destructive_goal("Can you erase this drawing and?"));
-    let frag = SteerEvent::voice_final("Draw me a...", 3).in_session(7).in_utterance(19);
-    let noun = SteerEvent::voice_final("Two-story house.", 2).in_session(7).in_utterance(20);
+    assert!(agenda::is_destructive_goal(
+        "Can you erase this drawing and?"
+    ));
+    let frag = SteerEvent::voice_final("Draw me a...", 3)
+        .in_session(7)
+        .in_utterance(19);
+    let noun = SteerEvent::voice_final("Two-story house.", 2)
+        .in_session(7)
+        .in_utterance(20);
     assert!(agenda::unfinished_request(&frag.text));
     assert!(agenda::route(&frag, &noun).is_none());
 
     // 2. Repeated scroll utterances replace active scroll; affirmative "No, scroll down." routes locally;
     //    negated "No, don't scroll down." stays inert.
-    let s1 = SteerEvent::voice_final("Scroll down.", 2).in_session(7).in_utterance(4);
+    let s1 = SteerEvent::voice_final("Scroll down.", 2)
+        .in_session(7)
+        .in_utterance(4);
     let s2_p = SteerEvent::voice_partial("Scroll down.", "Scroll down.", 2)
         .in_session(7)
         .in_utterance(5);
-    let s2_f = SteerEvent::voice_final("Scroll down.", 2).in_session(7).in_utterance(5);
-    assert!(matches!(agenda::route(&s1, &s2_p), Some(agenda::Change::Replace(_))));
+    let s2_f = SteerEvent::voice_final("Scroll down.", 2)
+        .in_session(7)
+        .in_utterance(5);
+    assert!(matches!(
+        agenda::route(&s1, &s2_p),
+        Some(agenda::Change::Replace(_))
+    ));
     assert!(agenda::route(&s2_p, &s2_f).is_none());
-    let corr = SteerEvent::voice_final("No, scroll down.", 3).in_session(7).in_utterance(16);
+    let corr = SteerEvent::voice_final("No, scroll down.", 3)
+        .in_session(7)
+        .in_utterance(16);
     assert!(matches!(
         decide(&corr, None, None),
         ControllerDecision::ExecuteLocal { tool: "scroll", .. }
     ));
-    let neg = SteerEvent::voice_final("No, don't scroll down.", 4).in_session(7).in_utterance(17);
+    let neg = SteerEvent::voice_final("No, don't scroll down.", 4)
+        .in_session(7)
+        .in_utterance(17);
     assert!(!matches!(
         decide(&neg, None, None),
         ControllerDecision::ExecuteLocal { .. }
@@ -777,7 +910,12 @@ fn recorded_v4_session_sequences_route_through_steerer_agenda_and_controller() {
             role: "text".into(),
             name: "1,234 contributions in the last year".into(),
             is_enabled: true,
-            rect: Rect { left: 890, top: 717, right: 1445, bottom: 789 },
+            rect: Rect {
+                left: 890,
+                top: 717,
+                right: 1445,
+                bottom: 789,
+            },
             ..Default::default()
         }],
         ..Default::default()

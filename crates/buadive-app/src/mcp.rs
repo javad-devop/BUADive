@@ -10,9 +10,9 @@
 use anyhow::{Context, Result};
 use buadive_agent::ToolExecutor;
 use buadive_core::{AppConfig, SteeringHub};
-use buadive_cursor::{emergency_release_all_inputs, AppCatalog, DiveLensStore};
+use buadive_cursor::{AppCatalog, DiveLensStore, emergency_release_all_inputs};
 use buadive_uia::UiaEngine;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{BufRead, Write};
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -162,7 +162,10 @@ async fn dispatch_tool_call(
                     "excluded": cfg.is_app_excluded(&w.process_name, &w.title)
                 }))
             });
-            tool_text_result(serde_json::to_string_pretty(&payload).unwrap_or_default(), false)
+            tool_text_result(
+                serde_json::to_string_pretty(&payload).unwrap_or_default(),
+                false,
+            )
         }
         "desktop_lens" => match lens.current() {
             Some(sel) => tool_text_result(
@@ -199,7 +202,11 @@ async fn dispatch_tool_call(
             }
         }
         "desktop_act" => {
-            let Some(tool) = args.get("tool").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) else {
+            let Some(tool) = args
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            else {
                 return tool_text_result("Missing required string field 'tool'.", true);
             };
             let tool_args = args.get("args").cloned().unwrap_or_else(|| json!({}));
@@ -241,10 +248,7 @@ async fn dispatch_tool_call(
                     );
                 }
             }
-            match executor
-                .execute(tool, &tool_args, snap.as_ref(), cfg)
-                .await
-            {
+            match executor.execute(tool, &tool_args, snap.as_ref(), cfg).await {
                 Ok(exec) => tool_text_result(
                     format!("{} ({}ms)\n{}", exec.summary, exec.duration_ms, exec.output),
                     false,
@@ -298,8 +302,25 @@ pub async fn run_stdio_server() -> Result<()> {
     Ok(())
 }
 
+/// Parsed HTTP/1.1 request including security-relevant headers (`Host`, `Origin`, `Authorization`).
+#[derive(Debug, Clone)]
+pub struct ParsedHttpRequest {
+    pub method: String,
+    pub path: String,
+    pub host: Option<String>,
+    pub origin: Option<String>,
+    pub authorization: Option<String>,
+    pub body: Vec<u8>,
+}
+
 /// Parses a single HTTP/1.1 request buffer into `(method, path, body_bytes)`.
+#[allow(dead_code)]
 pub fn parse_http_request(raw: &[u8]) -> Option<(String, String, Vec<u8>)> {
+    let req = parse_http_request_full(raw)?;
+    Some((req.method, req.path, req.body))
+}
+
+pub fn parse_http_request_full(raw: &[u8]) -> Option<ParsedHttpRequest> {
     let split = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&raw[..split]).ok()?;
     let mut lines = head.lines();
@@ -308,10 +329,21 @@ pub fn parse_http_request(raw: &[u8]) -> Option<(String, String, Vec<u8>)> {
     let method = parts.next()?.to_string();
     let path = parts.next()?.to_string();
     let mut content_len = 0usize;
+    let mut host = None;
+    let mut origin = None;
+    let mut authorization = None;
     for line in lines {
         if let Some((k, v)) = line.split_once(':') {
-            if k.trim().eq_ignore_ascii_case("content-length") {
-                content_len = v.trim().parse().unwrap_or(0);
+            let key = k.trim();
+            let val = v.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_len = val.parse().unwrap_or(0);
+            } else if key.eq_ignore_ascii_case("host") {
+                host = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("origin") {
+                origin = Some(val.to_string());
+            } else if key.eq_ignore_ascii_case("authorization") {
+                authorization = Some(val.to_string());
             }
         }
     }
@@ -323,12 +355,143 @@ pub fn parse_http_request(raw: &[u8]) -> Option<(String, String, Vec<u8>)> {
     } else {
         Vec::new()
     };
-    Some((method, path, body))
+    Some(ParsedHttpRequest {
+        method,
+        path,
+        host,
+        origin,
+        authorization,
+        body,
+    })
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    if let Some(bracketed) = h.strip_prefix('[') {
+        let ip = bracketed.split(']').next().unwrap_or("");
+        return ip == "::1";
+    }
+    let without_port = h.split(':').next().unwrap_or("");
+    matches!(without_port, "localhost" | "127.0.0.1") || without_port.starts_with("127.")
+}
+
+fn is_loopback_origin(origin: &str) -> bool {
+    let trimmed = origin.trim();
+    let rest = trimmed
+        .strip_prefix("http://")
+        .or_else(|| trimmed.strip_prefix("https://"))
+        .unwrap_or("");
+    let host_port = rest.split('/').next().unwrap_or("");
+    !host_port.is_empty() && is_loopback_host(host_port)
+}
+
+/// Rejects non-loopback bind addresses unless `allow_non_loopback` is explicitly set AND a
+/// caller-provided `BUADIVE_MCP_TOKEN` is configured (#61).
+pub fn validate_http_bind_addr(
+    bind_addr: &str,
+    allow_non_loopback: bool,
+    has_explicit_token: bool,
+) -> Result<()> {
+    let addr: std::net::SocketAddr = bind_addr
+        .parse()
+        .or_else(|_| {
+            // Allow "localhost:PORT" shorthand
+            if let Some(port) = bind_addr.strip_prefix("localhost:") {
+                format!("127.0.0.1:{port}").parse()
+            } else {
+                Err(bind_addr.parse::<std::net::SocketAddr>().unwrap_err())
+            }
+        })
+        .with_context(|| format!("Invalid MCP HTTP bind address '{bind_addr}'"))?;
+    if !addr.ip().is_loopback() {
+        anyhow::ensure!(
+            allow_non_loopback && has_explicit_token,
+            "Refusing to bind MCP HTTP server on non-loopback address '{bind_addr}'. Set BUADIVE_MCP_ALLOW_NON_LOOPBACK=1 and BUADIVE_MCP_TOKEN to explicitly expose it."
+        );
+    }
+    Ok(())
+}
+
+/// Validates Host (DNS-rebinding defense), Origin (browser CSRF defense), and Bearer token
+/// authentication for an incoming MCP HTTP request (#61).
+pub fn authorize_http_request(
+    req: &ParsedHttpRequest,
+    expected_token: &str,
+    allow_non_loopback_host: bool,
+) -> Result<(), (&'static str, String)> {
+    if !allow_non_loopback_host {
+        let host_ok = req.host.as_deref().is_some_and(is_loopback_host);
+        if !host_ok {
+            return Err((
+                "403 Forbidden",
+                r#"{"error":"Forbidden Host header (loopback required)"}"#.into(),
+            ));
+        }
+    }
+    if let Some(ref origin) = req.origin {
+        if !is_loopback_origin(origin) {
+            return Err((
+                "403 Forbidden",
+                r#"{"error":"Forbidden cross-origin request"}"#.into(),
+            ));
+        }
+    }
+    // `/health` stays readable locally without leaking sensitive data; `/mcp` ALWAYS requires Bearer token!
+    if req.method == "GET" && req.path == "/health" {
+        return Ok(());
+    }
+    let provided = req
+        .authorization
+        .as_deref()
+        .and_then(|h| {
+            h.strip_prefix("Bearer ")
+                .or_else(|| h.strip_prefix("bearer "))
+        })
+        .map(str::trim)
+        .unwrap_or("");
+    if expected_token.is_empty()
+        || !constant_time_eq(provided.as_bytes(), expected_token.as_bytes())
+    {
+        return Err((
+            "401 Unauthorized",
+            r#"{"error":"Missing or invalid Authorization: Bearer token"}"#.into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Runs the Streamable HTTP MCP transport (`POST /mcp`, `GET /health`) bound to `bind_addr`
-/// (defaults to loopback `127.0.0.1:8787` for local safety).
+/// (defaults to loopback `127.0.0.1:8787` for local safety, with mandatory Bearer token, Host,
+/// and Origin verification per #61).
 pub async fn run_http_server(bind_addr: &str) -> Result<()> {
+    let allow_non_loopback = std::env::var("BUADIVE_MCP_ALLOW_NON_LOOPBACK")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let env_token = std::env::var("BUADIVE_MCP_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    validate_http_bind_addr(bind_addr, allow_non_loopback, env_token.is_some())?;
+    let generated = env_token.is_none();
+    let token = Arc::new(env_token.unwrap_or_else(|| {
+        format!(
+            "{}{}",
+            buadive_core::Uuid::new_v4().simple(),
+            buadive_core::Uuid::new_v4().simple()
+        )
+    }));
+
     let cfg = Arc::new(AppConfig::load());
     let hub = Arc::new(SteeringHub::new());
     let lens = Arc::new(DiveLensStore::new());
@@ -339,8 +502,13 @@ pub async fn run_http_server(bind_addr: &str) -> Result<()> {
     let listener = TcpListener::bind(bind_addr)
         .await
         .with_context(|| format!("Failed to bind MCP Streamable HTTP server on {bind_addr}"))?;
-    tracing::info!("BUA Dive MCP Streamable HTTP listening on http://{bind_addr}/mcp");
+    tracing::info!(
+        "BUA Dive MCP Streamable HTTP listening on http://{bind_addr}/mcp (Bearer auth enabled)"
+    );
     eprintln!("BUA Dive MCP Streamable HTTP listening on http://{bind_addr}/mcp");
+    if generated {
+        eprintln!("BUA Dive MCP Bearer Token (pass as Authorization: Bearer <token>): {token}");
+    }
 
     loop {
         let (mut stream, _) = listener.accept().await?;
@@ -348,6 +516,7 @@ pub async fn run_http_server(bind_addr: &str) -> Result<()> {
         let hub = Arc::clone(&hub);
         let lens = Arc::clone(&lens);
         let cfg = Arc::clone(&cfg);
+        let token = Arc::clone(&token);
         tokio::spawn(async move {
             let mut buf = Vec::with_capacity(4096);
             let mut tmp = [0u8; 4096];
@@ -389,35 +558,39 @@ pub async fn run_http_server(bind_addr: &str) -> Result<()> {
                 }
             }
 
-            let (status, body) = match parse_http_request(&buf) {
-                Some((method, path, _)) if method == "GET" && (path == "/health" || path == "/") => (
-                    "200 OK",
-                    json!({"ok": true, "server": "buadive", "version": env!("CARGO_PKG_VERSION"), "endpoint": "/mcp"}).to_string(),
-                ),
-                Some((method, path, raw_body)) if method == "POST" && (path == "/mcp" || path == "/") => {
-                    match serde_json::from_slice::<Value>(&raw_body) {
-                        Ok(msg) => {
-                            let reply = match handle_protocol_message(&msg) {
-                                Ok(Some(v)) => Some(v),
-                                Ok(None) => None,
-                                Err((id, name, args)) => {
-                                    let res = dispatch_tool_call(&executor, &hub, &lens, &cfg, &name, &args).await;
-                                    Some(jsonrpc_ok(id, res))
+            let (status, body) = match parse_http_request_full(&buf) {
+                Some(req) => match authorize_http_request(&req, &token, allow_non_loopback) {
+                    Err((code, err_body)) => (code, err_body),
+                    Ok(()) if req.method == "GET" && (req.path == "/health" || req.path == "/") => (
+                        "200 OK",
+                        json!({"ok": true, "server": "buadive", "version": env!("CARGO_PKG_VERSION"), "endpoint": "/mcp"}).to_string(),
+                    ),
+                    Ok(()) if req.method == "POST" && (req.path == "/mcp" || req.path == "/") => {
+                        match serde_json::from_slice::<Value>(&req.body) {
+                            Ok(msg) => {
+                                let reply = match handle_protocol_message(&msg) {
+                                    Ok(Some(v)) => Some(v),
+                                    Ok(None) => None,
+                                    Err((id, name, args)) => {
+                                        let res = dispatch_tool_call(&executor, &hub, &lens, &cfg, &name, &args).await;
+                                        Some(jsonrpc_ok(id, res))
+                                    }
+                                };
+                                match reply {
+                                    Some(v) => ("200 OK", serde_json::to_string(&v).unwrap_or_default()),
+                                    None => ("202 Accepted", String::new()),
                                 }
-                            };
-                            match reply {
-                                Some(v) => ("200 OK", serde_json::to_string(&v).unwrap_or_default()),
-                                None => ("202 Accepted", String::new()),
                             }
+                            Err(e) => (
+                                "400 Bad Request",
+                                serde_json::to_string(&jsonrpc_err(Value::Null, -32700, format!("Parse error: {e}")))
+                                    .unwrap_or_default(),
+                            ),
                         }
-                        Err(e) => (
-                            "400 Bad Request",
-                            serde_json::to_string(&jsonrpc_err(Value::Null, -32700, format!("Parse error: {e}")))
-                                .unwrap_or_default(),
-                        ),
                     }
-                }
-                _ => ("404 Not Found", r#"{"error":"Use POST /mcp or GET /health"}"#.into()),
+                    Ok(()) => ("404 Not Found", r#"{"error":"Use POST /mcp or GET /health"}"#.into()),
+                },
+                None => ("400 Bad Request", r#"{"error":"Malformed HTTP request"}"#.into()),
             };
 
             let resp = format!(
@@ -477,5 +650,58 @@ mod tests {
         assert_eq!(path, "/mcp");
         let parsed: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(parsed["method"], "ping");
+    }
+
+    #[test]
+    fn mcp_http_hardening_rejects_non_loopback_missing_token_rebinding_host_and_foreign_origin() {
+        // 1. Bind validation
+        assert!(validate_http_bind_addr("127.0.0.1:8787", false, false).is_ok());
+        assert!(validate_http_bind_addr("[::1]:8787", false, false).is_ok());
+        assert!(validate_http_bind_addr("0.0.0.0:8787", false, false).is_err());
+        assert!(validate_http_bind_addr("0.0.0.0:8787", true, false).is_err());
+        assert!(validate_http_bind_addr("0.0.0.0:8787", true, true).is_ok());
+
+        // 2. Missing token -> 401
+        let no_tok = parse_http_request_full(
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:8787\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .unwrap();
+        assert_eq!(
+            authorize_http_request(&no_tok, "secret123", false)
+                .unwrap_err()
+                .0,
+            "401 Unauthorized"
+        );
+
+        // 3. DNS-rebinding Host -> 403
+        let rebind = parse_http_request_full(
+            b"POST /mcp HTTP/1.1\r\nHost: evil.example:8787\r\nAuthorization: Bearer secret123\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .unwrap();
+        assert_eq!(
+            authorize_http_request(&rebind, "secret123", false)
+                .unwrap_err()
+                .0,
+            "403 Forbidden"
+        );
+
+        // 4. Foreign Origin -> 403
+        let foreign_origin = parse_http_request_full(
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:8787\r\nOrigin: https://attacker.site\r\nAuthorization: Bearer secret123\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .unwrap();
+        assert_eq!(
+            authorize_http_request(&foreign_origin, "secret123", false)
+                .unwrap_err()
+                .0,
+            "403 Forbidden"
+        );
+
+        // 5. Valid loopback Host + Bearer token (+ optional loopback Origin) -> Ok
+        let good = parse_http_request_full(
+            b"POST /mcp HTTP/1.1\r\nHost: localhost:8787\r\nOrigin: http://127.0.0.1:3000\r\nAuthorization: Bearer secret123\r\nContent-Length: 2\r\n\r\n{}",
+        )
+        .unwrap();
+        assert!(authorize_http_request(&good, "secret123", false).is_ok());
     }
 }

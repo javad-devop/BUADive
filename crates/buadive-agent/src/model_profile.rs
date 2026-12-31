@@ -29,7 +29,11 @@ impl ModelPromptProfile {
         let m = model.trim().to_ascii_lowercase();
         let is_low = matches!(effort, ReasoningEffort::None | ReasoningEffort::Low);
 
-        if m.contains("luna") || (matches!(provider, ProviderKind::Codex | ProviderKind::OpenAiByok) && is_low && (m.contains("mini") || m.contains("nano") || m.contains("gpt-6"))) {
+        if m.contains("luna")
+            || (matches!(provider, ProviderKind::Codex | ProviderKind::OpenAiByok)
+                && is_low
+                && (m.contains("mini") || m.contains("nano") || m.contains("gpt-6")))
+        {
             return Self {
                 family: ModelFamily::Gpt6LunaLow,
                 label: "GPT-6 Luna Low",
@@ -38,7 +42,13 @@ impl ModelPromptProfile {
             };
         }
 
-        if m.contains("helium") || (matches!(provider, ProviderKind::Antigravity | ProviderKind::GeminiByok) && is_low && m.contains("flash")) {
+        if m.contains("helium")
+            || (matches!(
+                provider,
+                ProviderKind::Antigravity | ProviderKind::GeminiByok
+            ) && is_low
+                && m.contains("flash"))
+        {
             return Self {
                 family: ModelFamily::GeminiHeliumLow,
                 label: "Gemini Helium Low",
@@ -47,7 +57,9 @@ impl ModelPromptProfile {
             };
         }
 
-        if m.contains("haiku") || (matches!(provider, ProviderKind::Claude | ProviderKind::AnthropicByok) && is_low) {
+        if m.contains("haiku")
+            || (matches!(provider, ProviderKind::Claude | ProviderKind::AnthropicByok) && is_low)
+        {
             return Self {
                 family: ModelFamily::ClaudeHaiku,
                 label: "Claude Haiku / Low",
@@ -56,7 +68,12 @@ impl ModelPromptProfile {
             };
         }
 
-        if m.contains("qwen") || m.contains("llava") || m.contains("internvl") || m.contains("local") || m.contains("ollama") {
+        if m.contains("qwen")
+            || m.contains("llava")
+            || m.contains("internvl")
+            || m.contains("local")
+            || m.contains("ollama")
+        {
             return Self {
                 family: ModelFamily::LocalVlm,
                 label: "Local VLM",
@@ -85,6 +102,26 @@ impl ModelPromptProfile {
             out
         }
     }
+}
+
+/// Long requests, and those about tables, summaries or comparisons, need a plan. Short commands don't.
+pub fn complex_task(goal: &str) -> bool {
+    const LONG: usize = 15;
+    const KINDS: &[&str] = &[
+        "spreadsheet",
+        "summary",
+        "summarize",
+        "compare",
+        "analyze",
+        "analyse",
+        "presentation",
+        "organize",
+    ];
+    let goal = goal.to_lowercase();
+    goal.split_whitespace().count() >= LONG
+        || goal
+            .split(|c: char| !c.is_alphanumeric())
+            .any(|word| KINDS.contains(&word))
 }
 
 /// Tracks consecutive stuck turns (`stale_target`, parse error, or repeated no-progress action)
@@ -122,6 +159,11 @@ impl EscalationTracker {
         false
     }
 
+    /// Gives the next turn to the stronger model, because the task itself is complex.
+    pub fn arm(&mut self) {
+        self.escalate_next = true;
+    }
+
     /// Record real forward progress, resetting the stuck streak immediately.
     pub fn record_progress(&mut self) {
         self.consecutive_stuck = 0;
@@ -130,7 +172,11 @@ impl EscalationTracker {
 
     /// Resolves the model ID to use for the upcoming turn. If an escalation turn is armed,
     /// consumes it immediately so the *following* turn drops right back to `base_model`.
-    pub fn select_turn_model<'a>(&mut self, base_model: &'a str, escalation_model: &'a str) -> (&'a str, bool) {
+    pub fn select_turn_model<'a>(
+        &mut self,
+        base_model: &'a str,
+        escalation_model: &'a str,
+    ) -> (&'a str, bool) {
         let esc = escalation_model.trim();
         if self.escalate_next && !esc.is_empty() && !esc.eq_ignore_ascii_case(base_model.trim()) {
             self.escalate_next = false;
@@ -150,30 +196,95 @@ mod tests {
     fn preserves_shared_prompt_prefix_for_prompt_caching() {
         let base = "BASE SYSTEM PROMPT";
         for (prov, model, effort, fam) in [
-            (ProviderKind::Codex, "gpt-6-luna", ReasoningEffort::Low, ModelFamily::Gpt6LunaLow),
-            (ProviderKind::Antigravity, "gemini-helium", ReasoningEffort::Low, ModelFamily::GeminiHeliumLow),
-            (ProviderKind::Claude, "claude-haiku-5-5", ReasoningEffort::Low, ModelFamily::ClaudeHaiku),
-            (ProviderKind::OpenAiByok, "qwen3-vl-8b", ReasoningEffort::Low, ModelFamily::LocalVlm),
-            (ProviderKind::Codex, "gpt-6-pro", ReasoningEffort::High, ModelFamily::Standard),
+            (
+                ProviderKind::Codex,
+                "gpt-6-luna",
+                ReasoningEffort::Low,
+                ModelFamily::Gpt6LunaLow,
+            ),
+            (
+                ProviderKind::Antigravity,
+                "gemini-helium",
+                ReasoningEffort::Low,
+                ModelFamily::GeminiHeliumLow,
+            ),
+            (
+                ProviderKind::Claude,
+                "claude-haiku-5-5",
+                ReasoningEffort::Low,
+                ModelFamily::ClaudeHaiku,
+            ),
+            (
+                ProviderKind::OpenAiByok,
+                "qwen3-vl-8b",
+                ReasoningEffort::Low,
+                ModelFamily::LocalVlm,
+            ),
+            (
+                ProviderKind::Codex,
+                "gpt-6-pro",
+                ReasoningEffort::High,
+                ModelFamily::Standard,
+            ),
         ] {
             let prof = ModelPromptProfile::for_model(&prov, model, effort);
             assert_eq!(prof.family, fam);
             let full = prof.build_system_prompt(base);
-            assert!(full.starts_with(base), "cache prefix must stay byte-identical");
+            assert!(
+                full.starts_with(base),
+                "cache prefix must stay byte-identical"
+            );
             assert!(prof.addendum.len() < 700, "addendum must stay compact");
         }
     }
 
     #[test]
+    fn only_demanding_requests_are_complex() {
+        for goal in [
+            "Compare the prices on these two pages",
+            "Find last month's electricity bill in Downloads, rename it with today's date and move it to Documents",
+            "Summarize this page",
+        ] {
+            assert!(complex_task(goal), "{goal}");
+        }
+        for goal in [
+            "Open YouTube and look for a guitar tutorial",
+            "Open the comparison",
+            "Reply to Ana that I'm on my way",
+            "",
+        ] {
+            assert!(!complex_task(goal), "{goal}");
+        }
+    }
+
+    #[test]
+    fn a_complex_task_gets_one_strong_turn() {
+        let (base, strong) = ("gemini-3.5-flash-lite", "gemini-helium");
+        let mut tracker = EscalationTracker::new(2);
+        tracker.arm();
+        assert_eq!(tracker.select_turn_model(base, strong), (strong, true));
+        assert_eq!(tracker.select_turn_model(base, strong), (base, false));
+    }
+
+    #[test]
     fn escalates_for_single_recovery_turn_then_returns_to_cheap_model() {
         let mut tracker = EscalationTracker::new(2);
-        assert_eq!(tracker.select_turn_model("gemini-helium", "gemini-neon"), ("gemini-helium", false));
+        assert_eq!(
+            tracker.select_turn_model("gemini-helium", "gemini-neon"),
+            ("gemini-helium", false)
+        );
         assert!(!tracker.record_stuck("gemini-neon"));
         assert!(tracker.record_stuck("gemini-neon"));
         // Next turn escalates ONCE
-        assert_eq!(tracker.select_turn_model("gemini-helium", "gemini-neon"), ("gemini-neon", true));
+        assert_eq!(
+            tracker.select_turn_model("gemini-helium", "gemini-neon"),
+            ("gemini-neon", true)
+        );
         // Immediately returns to cheap model on following turn!
-        assert_eq!(tracker.select_turn_model("gemini-helium", "gemini-neon"), ("gemini-helium", false));
+        assert_eq!(
+            tracker.select_turn_model("gemini-helium", "gemini-neon"),
+            ("gemini-helium", false)
+        );
         // Progress resets streak cleanly
         tracker.record_stuck("gemini-neon");
         tracker.record_progress();

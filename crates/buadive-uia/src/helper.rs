@@ -6,7 +6,7 @@
 
 use crate::engine::UiaEngine;
 use crate::types::UiSnapshot;
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Write};
 #[cfg(windows)]
@@ -69,7 +69,7 @@ struct JobObjectExtendedLimitInformation {
 #[link(name = "kernel32")]
 unsafe extern "system" {
     fn CreateJobObjectW(lp_job_attributes: *const core::ffi::c_void, lp_name: *const u16)
-        -> HANDLE;
+    -> HANDLE;
     fn SetInformationJobObject(
         h_job: HANDLE,
         job_object_information_class: u32,

@@ -1,26 +1,23 @@
 //! Windows UI Automation backend. Lives on the engine's worker thread.
 use super::{
-    is_browser_process, is_document_or_download_node, is_self_window, is_worth_showing,
-    is_zero_uia_gpu_process, rect_intersects_viewport, score_browser_tab_match, NodeFilter,
-    UiaActionResult,
+    NodeFilter, UiaActionResult, is_browser_process, is_document_or_download_node, is_self_window,
+    is_worth_showing, is_zero_uia_gpu_process, rect_intersects_viewport, score_browser_tab_match,
 };
 use crate::chromium::wake_chromium_accessibility;
 use crate::types::{
-    verify_live_target, BrowserTab, Rect, TargetVerification, UiAction, UiLayer, UiNode,
-    UiSnapshot, WindowInfo,
+    BrowserTab, Rect, TargetVerification, UiAction, UiLayer, UiNode, UiSnapshot, WindowInfo,
+    verify_live_target,
 };
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
-use windows::core::{BSTR, Interface, PWSTR};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_MULTITHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcessId, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded, IUIAutomation,
@@ -29,31 +26,30 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
     ScrollAmount_LargeDecrement, ScrollAmount_LargeIncrement, ScrollAmount_NoAmount,
     ToggleState_On, TreeScope_Children, TreeScope_Element, TreeScope_Subtree,
-    UIA_AutomationIdPropertyId,
-    UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId,
-    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_DataItemControlTypeId,
-    UIA_DocumentControlTypeId, UIA_EditControlTypeId,
+    UIA_AutomationIdPropertyId, UIA_BoundingRectanglePropertyId, UIA_ButtonControlTypeId,
+    UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId,
+    UIA_DataItemControlTypeId, UIA_DocumentControlTypeId, UIA_EditControlTypeId,
     UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_ExpandCollapsePatternId,
     UIA_GroupControlTypeId, UIA_HasKeyboardFocusPropertyId, UIA_HelpTextPropertyId,
     UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_InvokePatternId,
     UIA_IsEnabledPropertyId, UIA_IsExpandCollapsePatternAvailablePropertyId,
     UIA_IsInvokePatternAvailablePropertyId, UIA_IsOffscreenPropertyId, UIA_IsPasswordPropertyId,
-    UIA_IsScrollPatternAvailablePropertyId,
-    UIA_IsSelectionItemPatternAvailablePropertyId, UIA_IsTogglePatternAvailablePropertyId,
-    UIA_IsValuePatternAvailablePropertyId, UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId,
-    UIA_ListItemControlTypeId, UIA_MenuBarControlTypeId, UIA_MenuControlTypeId,
-    UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PaneControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_ScrollPatternId, UIA_SelectionItemIsSelectedPropertyId,
-    UIA_SelectionItemPatternId, UIA_SliderControlTypeId, UIA_SplitButtonControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TextControlTypeId, UIA_TogglePatternId,
-    UIA_ToggleToggleStatePropertyId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId,
-    UIA_TreeItemControlTypeId, UIA_ValuePatternId, UIA_ValueValuePropertyId,
-    UIA_WindowControlTypeId,
+    UIA_IsScrollPatternAvailablePropertyId, UIA_IsSelectionItemPatternAvailablePropertyId,
+    UIA_IsTogglePatternAvailablePropertyId, UIA_IsValuePatternAvailablePropertyId,
+    UIA_LegacyIAccessiblePatternId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_MenuBarControlTypeId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId,
+    UIA_PaneControlTypeId, UIA_RadioButtonControlTypeId, UIA_ScrollPatternId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_SelectionItemPatternId, UIA_SliderControlTypeId,
+    UIA_SplitButtonControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TextControlTypeId, UIA_TogglePatternId, UIA_ToggleToggleStatePropertyId,
+    UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId, UIA_ValuePatternId,
+    UIA_ValueValuePropertyId, UIA_WindowControlTypeId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, IsZoomed, SendMessageTimeoutW, SMTO_ABORTIFHUNG, WM_GETTEXT,
+    IsIconic, IsWindowVisible, IsZoomed, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_GETTEXT,
 };
+use windows::core::{BSTR, Interface, PWSTR};
 
 /// Balances `CoInitializeEx`. Declared last in `Backend` so COM outlives every interface.
 struct ComGuard;
@@ -77,7 +73,11 @@ fn as_hwnd(hwnd: isize) -> HWND {
 }
 
 fn or_foreground(hwnd: isize) -> HWND {
-    if hwnd == 0 { unsafe { GetForegroundWindow() } } else { as_hwnd(hwnd) }
+    if hwnd == 0 {
+        unsafe { GetForegroundWindow() }
+    } else {
+        as_hwnd(hwnd)
+    }
 }
 
 impl Backend {
@@ -102,7 +102,9 @@ impl Backend {
     }
 
     pub fn read_text_rows(&self, element_id: &str) -> Result<Vec<String>> {
-        let (root, _) = self.element_cache.get(element_id)
+        let (root, _) = self
+            .element_cache
+            .get(element_id)
             .ok_or_else(|| anyhow!("Text container is no longer available"))?;
         unsafe {
             let cond = self.automation.CreatePropertyCondition(
@@ -122,7 +124,12 @@ impl Backend {
     }
 
     /// `None` captures the foreground window. `observe_only` leaves the ID bindings untouched.
-    pub fn snapshot(&mut self, hwnd: Option<isize>, max_nodes: usize, observe_only: bool) -> Result<UiSnapshot> {
+    pub fn snapshot(
+        &mut self,
+        hwnd: Option<isize>,
+        max_nodes: usize,
+        observe_only: bool,
+    ) -> Result<UiSnapshot> {
         let hwnd = hwnd.map_or_else(|| unsafe { GetForegroundWindow() }, as_hwnd);
         let mut scratch = HashMap::new();
         capture_window_snapshot(
@@ -130,7 +137,11 @@ impl Backend {
             &self.cache_req,
             hwnd,
             max_nodes,
-            if observe_only { &mut scratch } else { &mut self.element_cache },
+            if observe_only {
+                &mut scratch
+            } else {
+                &mut self.element_cache
+            },
             &mut self.woken_hwnds,
         )
     }
@@ -140,18 +151,45 @@ impl Backend {
     }
 
     /// `0` queries the foreground window.
-    pub fn query_controls(&mut self, hwnd: isize, roles: &[String], name_hint: Option<&str>, limit: usize) -> Result<Vec<UiNode>> {
+    pub fn query_controls(
+        &mut self,
+        hwnd: isize,
+        roles: &[String],
+        name_hint: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<UiNode>> {
         let h = or_foreground(hwnd);
-        query_controls_targeted(&self.automation, &self.cache_req, h, roles, name_hint, limit, &mut self.element_cache)
+        query_controls_targeted(
+            &self.automation,
+            &self.cache_req,
+            h,
+            roles,
+            name_hint,
+            limit,
+            &mut self.element_cache,
+        )
     }
 
     pub fn query_region(&mut self, hwnd: isize, region: Rect, limit: usize) -> Result<Vec<UiNode>> {
         let h = or_foreground(hwnd);
-        query_region_elements(&self.automation, &self.cache_req, h, region, limit, &mut self.element_cache)
+        query_region_elements(
+            &self.automation,
+            &self.cache_req,
+            h,
+            region,
+            limit,
+            &mut self.element_cache,
+        )
     }
 
     pub fn expand_subtree(&mut self, id: &str, limit: usize) -> Result<Vec<UiNode>> {
-        expand_element_subtree(&self.automation, &self.cache_req, id, limit, &mut self.element_cache)
+        expand_element_subtree(
+            &self.automation,
+            &self.cache_req,
+            id,
+            limit,
+            &mut self.element_cache,
+        )
     }
 
     pub fn list_browser_tabs(&self, hwnd: isize) -> Result<Vec<BrowserTab>> {
@@ -161,10 +199,20 @@ impl Backend {
             .map(|items| items.into_iter().map(|(tab, _, _)| tab).collect())
     }
 
-    pub fn activate_browser_tab(&self, hwnd: isize, queries: &[String]) -> Result<Option<BrowserTab>> {
+    pub fn activate_browser_tab(
+        &self,
+        hwnd: isize,
+        queries: &[String],
+    ) -> Result<Option<BrowserTab>> {
         let h = as_hwnd(hwnd);
         let win = window_info_from_hwnd(h, false);
-        activate_browser_tab_for_hwnd(&self.automation, &self.cache_req, h, &win.process_name, queries)
+        activate_browser_tab_for_hwnd(
+            &self.automation,
+            &self.cache_req,
+            h,
+            &win.process_name,
+            queries,
+        )
     }
 
     pub fn invoke(&self, id: &str) -> Result<UiaActionResult> {
@@ -195,7 +243,13 @@ impl Backend {
         expected_name: &str,
         expected_rect: Rect,
     ) -> Result<TargetVerification> {
-        exec_verify_target(&self.element_cache, id, expected_role, expected_name, expected_rect)
+        exec_verify_target(
+            &self.element_cache,
+            id,
+            expected_role,
+            expected_name,
+            expected_rect,
+        )
     }
     pub fn foreground_window_info(&self) -> Result<WindowInfo> {
         let hwnd = unsafe { GetForegroundWindow() };
@@ -346,11 +400,14 @@ fn capture_window_snapshot(
             }
         }
     }
-    let missing_composer =
-        !nodes.iter().any(|n| matches!(n.role.as_str(), "edit" | "combo"));
+    let missing_composer = !nodes
+        .iter()
+        .any(|n| matches!(n.role.as_str(), "edit" | "combo"));
     if hit_scan_cap || (missing_composer && is_browser_process(&win_info.process_name)) {
         if let Ok(cond) = build_roles_condition(automation, &["edit", "combo"]) {
-            if let Ok(editors) = unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) } {
+            if let Ok(editors) =
+                unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) }
+            {
                 let elen = unsafe { editors.Length().unwrap_or(0) }.min(32);
                 for i in 0..elen {
                     let Ok(elem) = (unsafe { editors.GetElement(i) }) else {
@@ -374,7 +431,9 @@ fn capture_window_snapshot(
     // Guarantee visible document links & Download buttons on heavy web portals survive the 2400-element scan cap!
     if hit_scan_cap && is_browser_process(&win_info.process_name) {
         if let Ok(cond) = build_roles_condition(automation, &["link", "btn"]) {
-            if let Ok(cands) = unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) } {
+            if let Ok(cands) =
+                unsafe { root.FindAllBuildCache(TreeScope_Subtree, &cond, cache_req) }
+            {
                 let clen = unsafe { cands.Length().unwrap_or(0) }.min(400);
                 let mut rescued = 0usize;
                 for i in 0..clen {
@@ -429,9 +488,16 @@ fn capture_window_snapshot(
     })
 }
 
-fn extract_node(elem: &IUIAutomationElement, idx: usize, win_rect: &Rect) -> Option<(UiNode, Rect)> {
+fn extract_node(
+    elem: &IUIAutomationElement,
+    idx: usize,
+    win_rect: &Rect,
+) -> Option<(UiNode, Rect)> {
     unsafe {
-        let is_offscreen = elem.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
+        let is_offscreen = elem
+            .CachedIsOffscreen()
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
         if is_offscreen {
             return None;
         }
@@ -487,7 +553,9 @@ fn extract_node(elem: &IUIAutomationElement, idx: usize, win_rect: &Rect) -> Opt
         if get_cached_bool(elem, UIA_IsExpandCollapsePatternAvailablePropertyId) {
             actions.push(UiAction::Expand);
         }
-        if get_cached_bool(elem, UIA_IsScrollPatternAvailablePropertyId) && matches!(role, "list" | "tree" | "doc" | "pane") {
+        if get_cached_bool(elem, UIA_IsScrollPatternAvailablePropertyId)
+            && matches!(role, "list" | "tree" | "doc" | "pane")
+        {
             actions.push(UiAction::Scroll);
         }
 
@@ -502,7 +570,8 @@ fn extract_node(elem: &IUIAutomationElement, idx: usize, win_rect: &Rect) -> Opt
             && !win_rect.is_empty()
             && (rect.width() < win_rect.width().saturating_sub(48)
                 || rect.height() < win_rect.height().saturating_sub(80));
-        let layer = if ctrl_type == UIA_MenuControlTypeId || ctrl_type == UIA_MenuItemControlTypeId {
+        let layer = if ctrl_type == UIA_MenuControlTypeId || ctrl_type == UIA_MenuItemControlTypeId
+        {
             Some(UiLayer::Menu)
         } else if is_nested_modal_window {
             Some(UiLayer::Dialog)
@@ -521,7 +590,11 @@ fn extract_node(elem: &IUIAutomationElement, idx: usize, win_rect: &Rect) -> Opt
         }
         if actions.contains(&UiAction::Toggle) {
             if let Some(t) = get_cached_i32(elem, UIA_ToggleToggleStatePropertyId) {
-                states.push(if t == ToggleState_On.0 { "checked" } else { "unchecked" });
+                states.push(if t == ToggleState_On.0 {
+                    "checked"
+                } else {
+                    "unchecked"
+                });
             }
         }
         if actions.contains(&UiAction::Select)
@@ -589,7 +662,10 @@ fn exec_verify_target(
             .trim()
             .to_string();
         let live_enabled = elem.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(true);
-        let live_offscreen = elem.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(false);
+        let live_offscreen = elem
+            .CurrentIsOffscreen()
+            .map(|b| b.as_bool())
+            .unwrap_or(false);
         let live_rect = elem
             .CurrentBoundingRectangle()
             .map(|r| Rect {
@@ -620,7 +696,10 @@ fn exec_verify_target(
     }
 }
 
-fn get_cached_bool(elem: &IUIAutomationElement, prop: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID) -> bool {
+fn get_cached_bool(
+    elem: &IUIAutomationElement,
+    prop: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID,
+) -> bool {
     unsafe {
         elem.GetCachedPropertyValue(prop)
             .ok()
@@ -629,7 +708,10 @@ fn get_cached_bool(elem: &IUIAutomationElement, prop: windows::Win32::UI::Access
     }
 }
 
-fn get_cached_i32(elem: &IUIAutomationElement, prop: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID) -> Option<i32> {
+fn get_cached_i32(
+    elem: &IUIAutomationElement,
+    prop: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID,
+) -> Option<i32> {
     unsafe {
         elem.GetCachedPropertyValue(prop)
             .ok()
@@ -637,7 +719,10 @@ fn get_cached_i32(elem: &IUIAutomationElement, prop: windows::Win32::UI::Accessi
     }
 }
 
-fn get_cached_string(elem: &IUIAutomationElement, prop: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID) -> Option<String> {
+fn get_cached_string(
+    elem: &IUIAutomationElement,
+    prop: windows::Win32::UI::Accessibility::UIA_PROPERTY_ID,
+) -> Option<String> {
     unsafe {
         elem.GetCachedPropertyValue(prop)
             .ok()
@@ -728,7 +813,10 @@ fn exec_invoke(
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                         return Ok(UiaActionResult {
                             used_pattern: true,
-                            message: format!("Dispatched {} via UIA InvokePattern (dialog/async)", id),
+                            message: format!(
+                                "Dispatched {} via UIA InvokePattern (dialog/async)",
+                                id
+                            ),
                             center: Some(rect.center()),
                         });
                     }
@@ -772,7 +860,10 @@ fn exec_invoke(
     }
     Ok(UiaActionResult {
         used_pattern: false,
-        message: format!("Element {} has no direct invoke pattern; use coordinate click", id),
+        message: format!(
+            "Element {} has no direct invoke pattern; use coordinate click",
+            id
+        ),
         center: Some(rect.center()),
     })
 }
@@ -802,7 +893,10 @@ fn exec_set_value(
     }
     Ok(UiaActionResult {
         used_pattern: false,
-        message: format!("Focused {} (ValuePattern unavailable; use keyboard typing)", id),
+        message: format!(
+            "Focused {} (ValuePattern unavailable; use keyboard typing)",
+            id
+        ),
         center: Some(rect.center()),
     })
 }
@@ -1078,7 +1172,9 @@ fn collect_browser_tab_elements_from_root(
         }
         *visited += 1;
 
-        let Ok(children) = (unsafe { elem.FindAllBuildCache(TreeScope_Children, true_cond, cache_req) }) else {
+        let Ok(children) =
+            (unsafe { elem.FindAllBuildCache(TreeScope_Children, true_cond, cache_req) })
+        else {
             return;
         };
         let len = unsafe { children.Length().unwrap_or(0) }.min(80);
@@ -1096,7 +1192,12 @@ fn collect_browser_tab_elements_from_root(
             {
                 continue;
             }
-            let name = unsafe { child.CachedName().map(|b| b.to_string()).unwrap_or_default() };
+            let name = unsafe {
+                child
+                    .CachedName()
+                    .map(|b| b.to_string())
+                    .unwrap_or_default()
+            };
             let trimmed_name = name.trim();
             if trimmed_name == "ArcWebContents" {
                 continue;
@@ -1522,10 +1623,7 @@ pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
         if info.title.trim().is_empty() {
             return BOOL(1);
         }
-        if info.class_name == "Progman"
-            || info.class_name == "WorkerW"
-            || is_self_window(&info)
-        {
+        if info.class_name == "Progman" || info.class_name == "WorkerW" || is_self_window(&info) {
             return BOOL(1);
         }
         if info.rect.width() < 60 && !info.is_minimized {

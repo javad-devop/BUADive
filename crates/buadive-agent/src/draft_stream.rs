@@ -40,8 +40,14 @@ pub enum DraftStreamHalt {
     SurfaceNotAllowed(DraftSurfaceKind),
     FocusChanged,
     WindowOrEditorChanged,
-    UserEditedField { expected_chars: usize, actual_chars: usize },
-    GenerationInvalidated { expected: u64, got: u64 },
+    UserEditedField {
+        expected_chars: usize,
+        actual_chars: usize,
+    },
+    GenerationInvalidated {
+        expected: u64,
+        got: u64,
+    },
 }
 
 /// Validates and buffers streaming draft text chunks into a bound local scratch editor.
@@ -186,11 +192,7 @@ fn safe_grapheme_prefix_split(s: &str) -> usize {
             break;
         }
     }
-    if cut == 0 {
-        0
-    } else {
-        indices[cut].0
-    }
+    if cut == 0 { 0 } else { indices[cut].0 }
 }
 
 #[cfg(test)]
@@ -209,14 +211,9 @@ mod tests {
             assert!(GuardedDraftStreamer::try_new(forbidden, 1, "e1", 0, 0).is_err());
         }
 
-        let mut st = GuardedDraftStreamer::try_new(
-            DraftSurfaceKind::LocalScratchEditor,
-            100,
-            "e1",
-            3,
-            0,
-        )
-        .unwrap();
+        let mut st =
+            GuardedDraftStreamer::try_new(DraftSurfaceKind::LocalScratchEditor, 100, "e1", 3, 0)
+                .unwrap();
 
         let mut live = LiveEditorCheck {
             hwnd: 100,

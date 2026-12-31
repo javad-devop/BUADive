@@ -9,9 +9,9 @@
 //!    hotkey, stop, or noop is strictly grounded in BOTH the user's words AND the live UIA snapshot.
 //!    Any mismatch silently rejects the local guess and falls straight through to the Cloud LLM!
 
-use buadive_providers::stream_parser::StreamedAction;
 use buadive_providers::ReflexDecision;
-use buadive_uia::{is_self_process, is_self_window, UiNode, UiSnapshot};
+use buadive_providers::stream_parser::StreamedAction;
+use buadive_uia::{UiNode, UiSnapshot, is_self_process, is_self_window};
 use std::collections::HashSet;
 
 const INTERACTIVE_ROLES: &[&str] = &[
@@ -19,15 +19,14 @@ const INTERACTIVE_ROLES: &[&str] = &[
 ];
 
 const STOPWORDS: &[&str] = &[
-    "a", "an", "the", "to", "in", "on", "at", "of", "for", "by", "with", "from", "into",
-    "this", "that", "these", "those", "it", "me", "my", "your", "our", "his", "her", "their",
-    "i", "you", "we", "they", "he", "she", "is", "are", "was", "were", "be", "been",
-    "can", "could", "would", "should", "will", "do", "does", "did", "please", "pls",
-    "uh", "um", "oh", "ah", "hey", "ok", "okay", "bro", "man", "dude", "just", "now", "like",
-    "click", "press", "hit", "tap", "push", "open", "go", "switch", "select", "toggle",
-    "turn", "enable", "disable", "focus", "show", "check", "uncheck", "double", "right",
-    "button", "link", "tab", "icon", "box", "field", "input", "menu", "item", "option",
-    "and", "or", "then", "no", "not", "said", "meant",
+    "a", "an", "the", "to", "in", "on", "at", "of", "for", "by", "with", "from", "into", "this",
+    "that", "these", "those", "it", "me", "my", "your", "our", "his", "her", "their", "i", "you",
+    "we", "they", "he", "she", "is", "are", "was", "were", "be", "been", "can", "could", "would",
+    "should", "will", "do", "does", "did", "please", "pls", "uh", "um", "oh", "ah", "hey", "ok",
+    "okay", "bro", "man", "dude", "just", "now", "like", "click", "press", "hit", "tap", "push",
+    "open", "go", "switch", "select", "toggle", "turn", "enable", "disable", "focus", "show",
+    "check", "uncheck", "double", "right", "button", "link", "tab", "icon", "box", "field",
+    "input", "menu", "item", "option", "and", "or", "then", "no", "not", "said", "meant",
 ];
 
 /// Fast pre-filter (`< 0.01 ms`) deciding whether a turn is a clean, simple reflex candidate
@@ -58,12 +57,42 @@ pub fn should_attempt_local_reflex(
         return Err("long utterance (>9 words) -> Cloud LLM");
     }
 
-    // Conversational questions, complaints, corrections, or explanations -> ALWAYS Cloud LLM!
+    // Conversational questions, complaints, corrections, negations, or explanations -> ALWAYS Cloud LLM!
     const ESCALATE_PREFIXES: &[&str] = &[
-        "why ", "how ", "what ", "who ", "where ", "when ", "which ", "did you ", "are you ",
-        "do you ", "no,", "no ", "not ", "actually", "i meant", "i said", "bro,", "bro ",
-        "wait,", "wait ", "explain ", "tell me ", "summarize ", "analyze ", "write a ",
-        "create a ", "make a ", "draw ", "build ", "fix ", "help ",
+        "why ",
+        "how ",
+        "what ",
+        "who ",
+        "where ",
+        "when ",
+        "which ",
+        "did you ",
+        "are you ",
+        "do you ",
+        "no,",
+        "no ",
+        "not ",
+        "actually",
+        "i meant",
+        "i said",
+        "bro,",
+        "bro ",
+        "wait,",
+        "wait ",
+        "explain ",
+        "tell me ",
+        "summarize ",
+        "analyze ",
+        "write a ",
+        "create a ",
+        "make a ",
+        "draw ",
+        "build ",
+        "fix ",
+        "help ",
+        "man,",
+        "man ",
+        "my mind",
     ];
     if ESCALATE_PREFIXES.iter().any(|p| low.starts_with(p))
         || low.contains("i meant")
@@ -71,13 +100,105 @@ pub fn should_attempt_local_reflex(
         || low.contains("why did")
         || low.contains("bro?")
         || low.contains(" bro")
+        || low.contains(" not ")
+        || low.contains("don't ")
+        || low.contains("doesn't ")
+        || low.contains("didn't ")
+        || low.contains("never ")
+        || low.contains("instead")
+        || low.contains("somewhere else")
+        || low.contains("over here")
+        || low.contains("over there")
     {
-        return Err("conversational/question/correction -> Cloud LLM");
+        return Err("conversational/negation/correction -> Cloud LLM");
+    }
+
+    // Free-form typing, dictation, or messaging ("write ...", "send ...", "reply ...") belongs
+    // to the Cloud LLM so a 0.8B reflex never types garbled partial speech into a search bar!
+    // (Explicit `"search <query>"` on a visible search box remains eligible.)
+    const DICTATION_VERBS: &[&str] = &[
+        "write ", "type ", "send ", "reply ", "message ", "text ", "say ", "tell ",
+    ];
+    if DICTATION_VERBS
+        .iter()
+        .any(|v| low.starts_with(v) || low.contains(&format!(" {v}")))
+    {
+        return Err("dictation/messaging -> Cloud LLM");
+    }
+
+    // Questions asking "how many ..." or "where can i ..." need Cloud LLM reading/vision!
+    if low.contains("how many") || low.contains("where can i") || low.contains("where do i") {
+        return Err("count/location question -> Cloud LLM");
+    }
+
+    // Require an explicit imperative reflex verb so statements/fragments ("My mind could",
+    // "The repo is going great.", "GitHub is going") bypass in 0.01ms instead of burning 750ms!
+    const REFLEX_VERBS: &[&str] = &[
+        "open",
+        "launch",
+        "start",
+        "click",
+        "tap",
+        "press",
+        "hit",
+        "scroll",
+        "close",
+        "switch",
+        "focus",
+        "go",
+        "minimize",
+        "maximize",
+        "refresh",
+        "reload",
+        "back",
+        "forward",
+        "pause",
+        "play",
+        "mute",
+        "unmute",
+        "copy",
+        "paste",
+        "undo",
+        "redo",
+        "save",
+        "highlight",
+        "annotate",
+        "search",
+        "find",
+        "stop",
+        "cancel",
+        "toggle",
+        "select",
+        "check",
+        "uncheck",
+    ];
+    let has_verb = words.iter().any(|w| {
+        let clean: String = w.chars().filter(|c| c.is_alphanumeric()).collect();
+        REFLEX_VERBS.contains(&clean.as_str())
+    });
+    if !has_verb {
+        return Err("no imperative reflex verb -> Cloud LLM");
+    }
+
+    // Live non-final partials: `local.rs` already handles deterministic <5ms early launches.
+    // Only allow a tiny 0.8B CPU reflex (~850ms) on super-crisp early-launch partials like
+    // `"open reddit and"` or `"scroll down"` — NEVER burn 950ms x 3 on conversational partial
+    // chunks (`"Uh, can you go to this channel's creator store?"`, `"Uh, can you switch a car?"`)!
+    if !is_final {
+        let crisp_early_open = (low.starts_with("open ") || low.starts_with("launch "))
+            && words.len() <= 4
+            && words.last().is_some_and(|w| *w == "and");
+        let crisp_early_scroll = low.starts_with("scroll ") && words.len() <= 3;
+        if !crisp_early_open && !crisp_early_scroll {
+            return Err("partial speech -> let local fast-path or Cloud LLM handle");
+        }
     }
 
     // Possessive / semantic concepts that require reasoning or multi-step navigation -> Cloud LLM.
     const SEMANTIC_CONCEPTS: &[&str] = &[
         "youtube studio",
+        "creator studio",
+        "split screen",
         "my profile",
         "my browser",
         "my github",
@@ -90,6 +211,12 @@ pub fn should_attempt_local_reflex(
         "my chat",
         "my messages",
         "my screen",
+        "my monitor",
+        "my laptop",
+        "my t3",
+        "my t three",
+        "screenshot crop",
+        "screenshots crop",
         "show me",
         "find me",
         "look at",
@@ -213,10 +340,24 @@ pub fn validate_reflex_decision(
         }
         ReflexDecision::Noop => {
             const COURTESY: &[&str] = &[
-                "thanks", "thank you", "thx", "okay", "ok", "cool", "nice", "got it",
-                "never mind", "nevermind", "all good", "that's fine", "leave it",
+                "thanks",
+                "thank you",
+                "thx",
+                "okay",
+                "ok",
+                "cool",
+                "nice",
+                "got it",
+                "never mind",
+                "nevermind",
+                "all good",
+                "that's fine",
+                "leave it",
             ];
-            if COURTESY.iter().any(|c| low == *c || low.starts_with(&format!("{c} "))) {
+            if COURTESY
+                .iter()
+                .any(|c| low == *c || low.starts_with(&format!("{c} ")))
+            {
                 Ok(())
             } else {
                 Err("noop! rejected for non-courtesy speech".into())
@@ -224,8 +365,18 @@ pub fn validate_reflex_decision(
         }
         ReflexDecision::Stop => {
             const STOP_WORDS: &[&str] = &[
-                "stop", "cancel", "abort", "halt", "freeze", "رکو", "روک", "بند کرو",
-                "توقف", "стоп", "отмена", "berhenti",
+                "stop",
+                "cancel",
+                "abort",
+                "halt",
+                "freeze",
+                "رکو",
+                "روک",
+                "بند کرو",
+                "توقف",
+                "стоп",
+                "отмена",
+                "berhenti",
             ];
             if STOP_WORDS.iter().any(|w| low.contains(w)) {
                 Ok(())
@@ -233,32 +384,46 @@ pub fn validate_reflex_decision(
                 Err("stop! rejected without explicit stop word".into())
             }
         }
-        ReflexDecision::Confirm(sa) => validate_step(sa, &low, snap),
+        ReflexDecision::Confirm(sa) => validate_step(sa, &low, is_final, snap),
         ReflexDecision::Actions { steps, .. } => {
             if steps.is_empty() {
                 return Err("empty reflex action batch".into());
             }
             for sa in steps {
-                validate_step(sa, &low, snap)?;
+                validate_step(sa, &low, is_final, snap)?;
             }
             Ok(())
         }
     }
 }
 
-fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Result<(), String> {
+fn validate_step(
+    sa: &StreamedAction,
+    low_speech: &str,
+    is_final: bool,
+    snap: &UiSnapshot,
+) -> Result<(), String> {
     let tool = sa.step.tool.as_str();
     let args = &sa.step.args;
     let query_tokens = content_tokens(low_speech);
 
     match tool {
-        "click" | "click_element" | "double_click_element" | "right_click_element" | "toggle" | "select" => {
-            if let Some(block_msg) = crate::plan_guard::blocks_click_for_highlight_goal(low_speech, &sa.step, Some(snap)) {
+        "click"
+        | "click_element"
+        | "double_click_element"
+        | "right_click_element"
+        | "toggle"
+        | "select" => {
+            if let Some(block_msg) =
+                crate::plan_guard::blocks_click_for_highlight_goal(low_speech, &sa.step, Some(snap))
+            {
                 return Err(block_msg);
             }
             // Text-only 0.6B must never invent raw screen coordinates without visual grounding!
             if args.get("x").is_some() || args.get("y").is_some() {
-                return Err(format!("text-only reflex cannot invent raw {tool} coordinates"));
+                return Err(format!(
+                    "text-only reflex cannot invent raw {tool} coordinates"
+                ));
             }
             let id = args
                 .get("id")
@@ -279,14 +444,14 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
                 return Err(format!("{tool} target {id} is disabled"));
             }
             // Reject clicking elements whose label has ZERO lexical overlap with user speech!
-            // Exception: clicking a focused/named search/edit box right before a grounded type_text
-            // is allowed if the speech has a search/type verb and node role is edit/combo.
+            // Exception: clicking a Search box right before a grounded type_text is ONLY allowed
+            // when the user explicitly said `"search ..."` or `"find ..."` (NEVER `"write ..."`!).
             let is_search_edit = matches!(node.role.as_str(), "edit" | "combo")
-                && has_typing_verb(low_speech)
+                && (low_speech.contains("search")
+                    || low_speech.contains("find")
+                    || low_speech.contains("look up"))
                 && (node.name.to_ascii_lowercase().contains("search")
-                    || node.name.to_ascii_lowercase().contains("message")
-                    || node.name.to_ascii_lowercase().contains("find")
-                    || node.has_focus);
+                    || node.name.to_ascii_lowercase().contains("find"));
             if !is_search_edit && lexical_overlap_score(&query_tokens, &node.name) == 0 {
                 return Err(format!(
                     "{tool} target {id} (\"{}\") has zero lexical match with speech",
@@ -295,9 +460,9 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
             }
             Ok(())
         }
-        "click_xy" | "double_click_xy" | "right_click_xy" => {
-            Err(format!("text-only reflex cannot invent raw {tool} coordinates"))
-        }
+        "click_xy" | "double_click_xy" | "right_click_xy" => Err(format!(
+            "text-only reflex cannot invent raw {tool} coordinates"
+        )),
         "type_text" => {
             let text = args
                 .get("text")
@@ -317,11 +482,23 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
             let norm_text = text.to_ascii_lowercase();
             let norm_speech = low_speech
                 .chars()
-                .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+                .map(|c| {
+                    if c.is_alphanumeric() || c.is_whitespace() {
+                        c
+                    } else {
+                        ' '
+                    }
+                })
                 .collect::<String>();
             let norm_t_clean = norm_text
                 .chars()
-                .map(|c| if c.is_alphanumeric() || c.is_whitespace() { c } else { ' ' })
+                .map(|c| {
+                    if c.is_alphanumeric() || c.is_whitespace() {
+                        c
+                    } else {
+                        ' '
+                    }
+                })
                 .collect::<String>();
             if !norm_speech.contains(norm_t_clean.trim()) {
                 return Err(format!(
@@ -353,12 +530,18 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
                     .split('/')
                     .next()
                     .unwrap_or("");
-                let compact_speech: String = low_speech.chars().filter(|c| c.is_alphanumeric()).collect();
+                let compact_speech: String =
+                    low_speech.chars().filter(|c| c.is_alphanumeric()).collect();
                 if handle.len() < 3 || !compact_speech.contains(handle) {
                     return Err(format!("YouTube handle @{handle} not spoken by user"));
                 }
             }
             // Host root word must appear in speech (e.g. "youtube" in "youtube.com", "reddit" in "reddit.com").
+            if low_speech.contains(" tab") {
+                return Err(format!(
+                    "open_url '{url}' rejected when user explicitly asked for a tab"
+                ));
+            }
             let host = low_url
                 .trim_start_matches("https://")
                 .trim_start_matches("http://")
@@ -366,8 +549,16 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
                 .next()
                 .unwrap_or("")
                 .trim_start_matches("www.");
+            // Reject known wrong-TLD guesses from tiny 0.8B models (e.g. huggingface.com -> huggingface.co)
+            if matches!(
+                host,
+                "huggingface.com" | "claude.com" | "notion.com" | "krillion.com" | "krea.com"
+            ) {
+                return Err(format!("open_url guessed wrong TLD host '{host}'"));
+            }
             let site_key = host.split('.').next().unwrap_or("");
-            let compact_speech: String = low_speech.chars().filter(|c| c.is_alphanumeric()).collect();
+            let compact_speech: String =
+                low_speech.chars().filter(|c| c.is_alphanumeric()).collect();
             if site_key.len() < 2 || !compact_speech.contains(site_key) {
                 return Err(format!("open_url host '{host}' not mentioned in speech"));
             }
@@ -383,12 +574,21 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
             if target.is_empty() {
                 return Err("empty switch_tab target".into());
             }
-            let has_tab = snap
+            let matched = snap
                 .browser_tabs
                 .iter()
-                .any(|t| t.title.to_ascii_lowercase().contains(&target));
-            if !has_tab {
-                return Err(format!("switch_tab target '{target}' not in live browser tabs"));
+                .find(|t| t.title.to_ascii_lowercase().contains(&target));
+            let Some(tab) = matched else {
+                return Err(format!(
+                    "switch_tab target '{target}' not in live browser tabs"
+                ));
+            };
+            if lexical_overlap_score(&query_tokens, &target) == 0
+                && lexical_overlap_score(&query_tokens, &tab.title) == 0
+            {
+                return Err(format!(
+                    "switch_tab target '{target}' not mentioned in speech"
+                ));
             }
             Ok(())
         }
@@ -403,13 +603,32 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
             if target.is_empty() {
                 return Err("empty focus_window target".into());
             }
-            let has_win = snap.open_windows.iter().any(|w| {
+            let matched = snap.open_windows.iter().find(|w| {
                 !is_self_process(&w.process_name)
                     && (w.title.to_ascii_lowercase().contains(&target)
                         || w.process_name.to_ascii_lowercase().contains(&target))
             });
-            if !has_win {
-                return Err(format!("focus_window target '{target}' not in open windows"));
+            let Some(win) = matched else {
+                return Err(format!(
+                    "focus_window target '{target}' not in open windows"
+                ));
+            };
+            let proc_stem = win.process_name.trim_end_matches(".exe");
+            let speech_mentions_browser = low_speech.contains("browser")
+                && buadive_uia::is_browser_process(&win.process_name);
+            let speech_mentions_files = (low_speech.contains("files")
+                || low_speech.contains("explorer"))
+                && proc_stem.eq_ignore_ascii_case("explorer");
+            if !speech_mentions_browser
+                && !speech_mentions_files
+                && lexical_overlap_score(&query_tokens, &target) == 0
+                && lexical_overlap_score(&query_tokens, &win.title) == 0
+                && lexical_overlap_score(&query_tokens, proc_stem) == 0
+            {
+                return Err(format!(
+                    "focus_window target '{target}' (\"{}\") not mentioned in speech",
+                    truncate_str(&win.title, 36)
+                ));
             }
             Ok(())
         }
@@ -438,8 +657,23 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
         }
         "scroll" => {
             const SCROLL_WORDS: &[&str] = &[
-                "scroll", "down", "up", "left", "right", "page", "bottom", "top", "more",
-                "نیچے", "اوپر", "вниз", "вверх", "أسفل", "أعلى", "bawah", "atas",
+                "scroll",
+                "down",
+                "up",
+                "left",
+                "right",
+                "page",
+                "bottom",
+                "top",
+                "more",
+                "نیچے",
+                "اوپر",
+                "вниз",
+                "вверх",
+                "أسفل",
+                "أعلى",
+                "bawah",
+                "atas",
             ];
             if SCROLL_WORDS.iter().any(|w| low_speech.contains(w)) {
                 Ok(())
@@ -455,15 +689,39 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
                 .to_ascii_lowercase();
             // Enter right after a search/type is allowed; otherwise require explicit shortcut/action word.
             if keys == "return" || keys == "enter" {
-                if has_typing_verb(low_speech) || low_speech.contains("enter") || low_speech.contains("submit") {
+                if has_typing_verb(low_speech)
+                    || low_speech.contains("enter")
+                    || low_speech.contains("submit")
+                {
                     return Ok(());
                 }
                 return Err("key!return rejected without typing/enter intent".into());
             }
             const KEY_HINTS: &[&str] = &[
-                "copy", "paste", "undo", "redo", "save", "close", "back", "forward",
-                "refresh", "reload", "escape", "esc", "tab", "find", "zoom", "fullscreen",
-                "mute", "pause", "play", "ctrl", "alt", "shift", "select all", "new tab",
+                "copy",
+                "paste",
+                "undo",
+                "redo",
+                "save",
+                "close",
+                "back",
+                "forward",
+                "refresh",
+                "reload",
+                "escape",
+                "esc",
+                "tab",
+                "find",
+                "zoom",
+                "fullscreen",
+                "mute",
+                "pause",
+                "play",
+                "ctrl",
+                "alt",
+                "shift",
+                "select all",
+                "new tab",
             ];
             if KEY_HINTS.iter().any(|h| low_speech.contains(h)) {
                 Ok(())
@@ -472,6 +730,9 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
             }
         }
         "annotate_screen" => {
+            if !is_final {
+                return Err("annotate_screen rejected on partial speech".into());
+            }
             if !is_highlight_speech(low_speech) {
                 return Err("annotate_screen rejected without highlight/show/point intent".into());
             }
@@ -479,8 +740,16 @@ fn validate_step(sa: &StreamedAction, low_speech: &str, snap: &UiSnapshot) -> Re
                 .get("id")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "DOM reflex annotate_screen missing element id".to_string())?;
-            if !snap.nodes.iter().any(|n| n.id == id) {
-                return Err(format!("annotate_screen target {id} not in live snapshot"));
+            let node = snap
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .ok_or_else(|| format!("annotate_screen target {id} not in live snapshot"))?;
+            if lexical_overlap_score(&query_tokens, &node.name) == 0 {
+                return Err(format!(
+                    "annotate_screen target {id} (\"{}\") has zero lexical match with speech",
+                    truncate_str(&node.name, 40)
+                ));
             }
             Ok(())
         }
@@ -527,10 +796,24 @@ pub fn validate_vision_reflex_decision(
         ReflexDecision::Done(_) => Err("done! without action escalated to Cloud LLM".into()),
         ReflexDecision::Noop => {
             const COURTESY: &[&str] = &[
-                "thanks", "thank you", "thx", "okay", "ok", "cool", "nice", "got it",
-                "never mind", "nevermind", "all good", "that's fine", "leave it",
+                "thanks",
+                "thank you",
+                "thx",
+                "okay",
+                "ok",
+                "cool",
+                "nice",
+                "got it",
+                "never mind",
+                "nevermind",
+                "all good",
+                "that's fine",
+                "leave it",
             ];
-            if COURTESY.iter().any(|c| low == *c || low.starts_with(&format!("{c} "))) {
+            if COURTESY
+                .iter()
+                .any(|c| low == *c || low.starts_with(&format!("{c} ")))
+            {
                 Ok(())
             } else {
                 Err("noop! rejected for non-courtesy speech".into())
@@ -538,8 +821,18 @@ pub fn validate_vision_reflex_decision(
         }
         ReflexDecision::Stop => {
             const STOP_WORDS: &[&str] = &[
-                "stop", "cancel", "abort", "halt", "freeze", "رکو", "روک", "بند کرو",
-                "توقف", "стоп", "отмена", "berhenti",
+                "stop",
+                "cancel",
+                "abort",
+                "halt",
+                "freeze",
+                "رکو",
+                "روک",
+                "بند کرو",
+                "توقف",
+                "стоп",
+                "отмена",
+                "berhenti",
             ];
             if STOP_WORDS.iter().any(|w| low.contains(w)) {
                 Ok(())
@@ -573,23 +866,15 @@ fn validate_vision_step(
     let args = &sa.step.args;
     match tool {
         "click" => {
-            if let Some(block_msg) = crate::plan_guard::blocks_click_for_highlight_goal(low_speech, &sa.step, None) {
-                return Err(block_msg);
-            }
-            let (Some(x), Some(y)) = (
-                args.get("x").and_then(|v| v.as_i64()),
-                args.get("y").and_then(|v| v.as_i64()),
-            ) else {
-                return Err("visual reflex click missing x,y coordinates".into());
-            };
-            if !in_rect(x, y) {
-                return Err(format!("visual click ({x},{y}) outside target window rect"));
-            }
-            Ok(())
+            // Dive-Vision-0.8B v1 raw 384px zero-DOM click hit-rate is 38.1% (frozen ViT);
+            // escalate blind pixel clicks cleanly to the Cloud LLM until v2 reaches >=80%.
+            Err("blind 384px visual click escalated to Cloud LLM for accuracy".into())
         }
         "annotate_screen" => {
             if !is_highlight_speech(low_speech) {
-                return Err("visual annotate_screen rejected without highlight/show/point intent".into());
+                return Err(
+                    "visual annotate_screen rejected without highlight/show/point intent".into(),
+                );
             }
             let items = args
                 .get("items")
@@ -606,7 +891,9 @@ fn validate_vision_step(
                     return Err("visual annotate_screen item missing cx,cy".into());
                 };
                 if !in_rect(cx, cy) {
-                    return Err(format!("visual annotate ({cx},{cy}) outside target window rect"));
+                    return Err(format!(
+                        "visual annotate ({cx},{cy}) outside target window rect"
+                    ));
                 }
             }
             Ok(())
@@ -624,7 +911,7 @@ fn validate_vision_step(
         "hotkey" | "type_text" | "open_url" | "open_app" => {
             // Re-use strict lexical rules on non-coordinate actions.
             let empty_snap = UiSnapshot::default();
-            validate_step(sa, low_speech, &empty_snap)
+            validate_step(sa, low_speech, true, &empty_snap)
         }
         _ => Err(format!("unsupported visual reflex tool '{tool}'")),
     }
@@ -632,8 +919,17 @@ fn validate_vision_step(
 
 fn is_highlight_speech(low: &str) -> bool {
     const WORDS: &[&str] = &[
-        "highlight", "annotate", "point", "circle", "box", "mark", "show me", "where is",
-        "where are", "stars", "indicate",
+        "highlight",
+        "annotate",
+        "point",
+        "circle",
+        "box",
+        "mark",
+        "show me",
+        "where is",
+        "where are",
+        "stars",
+        "indicate",
     ];
     WORDS.iter().any(|w| low.contains(w))
 }
@@ -698,20 +994,69 @@ mod tests {
             window: WindowInfo {
                 title: "Main: (2) YouTube".into(),
                 process_name: "Dia.exe".into(),
-                rect: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1080,
+                },
                 ..Default::default()
             },
             browser_tabs: vec![
-                BrowserTab { title: "(2) YouTube".into(), is_selected: true, ..Default::default() },
-                BrowserTab { title: "AliSharjeell (Ali Sharjeel)".into(), is_selected: false, ..Default::default() },
+                BrowserTab {
+                    title: "(2) YouTube".into(),
+                    is_selected: true,
+                    ..Default::default()
+                },
+                BrowserTab {
+                    title: "AliSharjeell (Ali Sharjeel)".into(),
+                    is_selected: false,
+                    ..Default::default()
+                },
             ],
             nodes: vec![
-                UiNode { id: "e1".into(), role: "win".into(), name: "Main: YouTube".into(), is_enabled: true, ..Default::default() },
-                UiNode { id: "e16".into(), role: "doc".into(), name: "Satyavan Sharma - YouTube".into(), is_enabled: true, ..Default::default() },
-                UiNode { id: "e19".into(), role: "text".into(), name: "PK".into(), is_enabled: true, ..Default::default() },
-                UiNode { id: "e20".into(), role: "combo".into(), name: "Search".into(), is_enabled: true, ..Default::default() },
-                UiNode { id: "e24".into(), role: "btn".into(), name: "Notifications".into(), is_enabled: true, ..Default::default() },
-                UiNode { id: "e57".into(), role: "btn".into(), name: "Subscribe".into(), is_enabled: true, ..Default::default() },
+                UiNode {
+                    id: "e1".into(),
+                    role: "win".into(),
+                    name: "Main: YouTube".into(),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+                UiNode {
+                    id: "e16".into(),
+                    role: "doc".into(),
+                    name: "Satyavan Sharma - YouTube".into(),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+                UiNode {
+                    id: "e19".into(),
+                    role: "text".into(),
+                    name: "PK".into(),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+                UiNode {
+                    id: "e20".into(),
+                    role: "combo".into(),
+                    name: "Search".into(),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+                UiNode {
+                    id: "e24".into(),
+                    role: "btn".into(),
+                    name: "Notifications".into(),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+                UiNode {
+                    id: "e57".into(),
+                    role: "btn".into(),
+                    name: "Subscribe".into(),
+                    is_enabled: true,
+                    ..Default::default()
+                },
             ],
             ..Default::default()
         }
@@ -725,7 +1070,9 @@ mod tests {
         let mut self_snap = yt.clone();
         self_snap.window.process_name = "buadive.exe".into();
         self_snap.window.title = "BUA Dive".into();
-        assert!(should_attempt_local_reflex("Can you focus my browser?", true, &self_snap, 0).is_err());
+        assert!(
+            should_attempt_local_reflex("Can you focus my browser?", true, &self_snap, 0).is_err()
+        );
 
         // 2. Conversational / correction / possessive concepts MUST bypass to Cloud LLM
         for goal in [
@@ -761,10 +1108,56 @@ mod tests {
 
         let bad_yt_handle =
             parse_reflex_ril("«open!\"https://www.youtube.com/@YouTubeStudio/videos\"»").unwrap();
-        assert!(validate_reflex_decision(&bad_yt_handle, "go to youtube studio", true, &yt).is_err());
+        assert!(
+            validate_reflex_decision(&bad_yt_handle, "go to youtube studio", true, &yt).is_err()
+        );
 
         let wrong_btn = parse_reflex_ril("«click!e24»").unwrap();
         assert!(validate_reflex_decision(&wrong_btn, "click subscribe", true, &yt).is_err());
+
+        // 4. Regression tests for 2026-12-29 live trace failures (Steps 7, 67, 78, wait_speech!):
+        // Negation ("not hugging face"), dictation ("Write how many, you know."), vague/no-verb
+        // fragments, and incomplete partial tails MUST bypass in 0ms!
+        for bypass_goal in [
+            "My mind keeps have not hugging face.",
+            "Write how many, you know.",
+            "Fo search focus, can you tap somewhere else?",
+            "The repo is going great.",
+            "GitHub is going great.",
+            "Man, you're thinking.",
+        ] {
+            assert!(
+                should_attempt_local_reflex(bypass_goal, true, &yt, 0).is_err(),
+                "expected bypass for '{bypass_goal}'"
+            );
+        }
+        for partial in ["Can you show", "Yeah, click on my first", "Ja, klick auf."] {
+            assert!(
+                should_attempt_local_reflex(partial, false, &yt, 0).is_err(),
+                "expected partial bypass for '{partial}'"
+            );
+        }
+        // Hallucinated focus!"explorer" when user never mentioned explorer/files MUST be rejected!
+        let mut with_explorer = yt.clone();
+        with_explorer.open_windows.push(WindowInfo {
+            title: "webcamtotext - File Explorer".into(),
+            process_name: "explorer.exe".into(),
+            ..Default::default()
+        });
+        let bad_focus = parse_reflex_ril("«focus!\"explorer\"»").unwrap();
+        assert!(
+            validate_reflex_decision(
+                &bad_focus,
+                "can you tap somewhere else?",
+                true,
+                &with_explorer
+            )
+            .is_err()
+        );
+        assert!(
+            validate_reflex_decision(&bad_focus, "focus file explorer", true, &with_explorer)
+                .is_ok()
+        );
     }
 
     #[test]
@@ -796,25 +1189,78 @@ mod tests {
         let ann_dom = parse_reflex_ril("«annotate!e24»").unwrap();
         assert!(validate_reflex_decision(&ann_dom, "highlight notifications", true, &yt).is_ok());
         let click_dom = parse_reflex_ril("«click!e24»").unwrap();
-        assert!(validate_reflex_decision(&click_dom, "highlight notifications", true, &yt).is_err());
+        assert!(
+            validate_reflex_decision(&click_dom, "highlight notifications", true, &yt).is_err()
+        );
 
-        // Vision mode (0..1000 -> desktop rect): inside rect passes, outside rect rejected, highlight click blocked!
+        // Vision mode (0..1000 -> desktop rect): safe non-destructive highlights inside rect pass;
+        // raw blind clicks escalate to Cloud LLM until v2 vision grounding >=80%.
         let rect = (100, 50, 1100, 850);
         let mut vis_click = parse_reflex_ril("«click!500,500»").unwrap();
         scale_normalized_vision_decision(&mut vis_click, rect);
-        assert!(validate_vision_reflex_decision(&vis_click, "click play button", true, rect).is_ok());
-        assert!(validate_vision_reflex_decision(&vis_click, "highlight the star count", true, rect).is_err());
+        assert!(
+            validate_vision_reflex_decision(&vis_click, "click play button", true, rect).is_err()
+        );
+        assert!(
+            validate_vision_reflex_decision(&vis_click, "highlight the star count", true, rect)
+                .is_err()
+        );
 
         let mut vis_ann = parse_reflex_ril("«annotate!740,195»").unwrap();
         scale_normalized_vision_decision(&mut vis_ann, rect);
-        assert!(validate_vision_reflex_decision(&vis_ann, "highlight how many stars it has", true, rect).is_ok());
+        assert!(
+            validate_vision_reflex_decision(
+                &vis_ann,
+                "highlight how many stars it has",
+                true,
+                rect
+            )
+            .is_ok()
+        );
 
-        let oob_click = parse_reflex_ril("«click!5,5»").unwrap();
-        assert!(validate_vision_reflex_decision(&oob_click, "click button", true, rect).is_err());
+        let oob_ann = parse_reflex_ril("«annotate!5,5»").unwrap();
+        assert!(validate_vision_reflex_decision(&oob_ann, "highlight stars", true, rect).is_err());
 
         // UIA-blind detection on empty canvas/game window vs rich browser window.
         let blind = UiSnapshot::default();
         assert!(is_uia_blind_window(&blind));
         assert!(!is_uia_blind_window(&yt));
+
+        // Regression tests from live Gemini Helium voice trace (Steps 13, 17, 40-42, 87):
+        // 1. Noisy partial speech and "how many" count queries bypass Local Reflex immediately!
+        assert!(
+            should_attempt_local_reflex("Uh, can you highlight where can I see?", false, &yt, 0)
+                .is_err()
+        );
+        assert!(
+            should_attempt_local_reflex(
+                "Uh, can you go to this channel's Creator Studio?",
+                false,
+                &yt,
+                0
+            )
+            .is_err()
+        );
+        assert!(
+            should_attempt_local_reflex(
+                "Uh, can you highlight how many forks it has?",
+                true,
+                &yt,
+                0
+            )
+            .is_err()
+        );
+        // 2. Partial annotate_screen or zero-overlap annotate_screen ("e24 Notifications" for "where can I see?") MUST be rejected!
+        assert!(validate_reflex_decision(&ann_dom, "highlight notifications", false, &yt).is_err());
+        assert!(
+            validate_reflex_decision(&ann_dom, "highlight where can I see?", true, &yt).is_err()
+        );
+        // 3. Wrong-TLD open_url ("huggingface.com") and open_url when user asked for a "tab" MUST be rejected!
+        let bad_hf = parse_reflex_ril("«open!\"https://huggingface.com\"»").unwrap();
+        assert!(validate_reflex_decision(&bad_hf, "open hugging face", true, &yt).is_err());
+        let tab_open = parse_reflex_ril("«open!\"https://huggingface.co\"»").unwrap();
+        assert!(
+            validate_reflex_decision(&tab_open, "open the hugging face tab", true, &yt).is_err()
+        );
     }
 }

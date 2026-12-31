@@ -4,7 +4,7 @@
 //! Hard-bounded (`<= 10` apps, `<= 5` lines/app, `<= 200` chars/line), stripped of prompt-injection
 //! markers, injected only when that exact app is active, and never consulted by the safety gate.
 
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -58,9 +58,16 @@ pub fn sanitize_note_line(raw: &str) -> String {
                 }
             }
             let tag_low = tag.trim().trim_start_matches('/').to_ascii_lowercase();
-            let is_role_tag = ["system", "user", "assistant", "developer", "instruction", "tool"]
-                .iter()
-                .any(|kw| tag_low.starts_with(kw));
+            let is_role_tag = [
+                "system",
+                "user",
+                "assistant",
+                "developer",
+                "instruction",
+                "tool",
+            ]
+            .iter()
+            .any(|kw| tag_low.starts_with(kw));
             if closed && is_role_tag {
                 cleaned.push(' ');
             } else {
@@ -74,10 +81,7 @@ pub fn sanitize_note_line(raw: &str) -> String {
             cleaned.push(c);
         }
     }
-    let trimmed = cleaned
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let trimmed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
     let trimmed = trimmed.trim_start_matches(['#', '>', ' ']).trim();
     trimmed.chars().take(MAX_CHARS_PER_LINE).collect()
 }
@@ -123,7 +127,10 @@ impl AppNotesStore {
                 continue;
             }
             let key = normalize_app_key(&app);
-            if out.iter().any(|e: &AppNoteEntry| normalize_app_key(&e.app) == key) {
+            if out
+                .iter()
+                .any(|e: &AppNoteEntry| normalize_app_key(&e.app) == key)
+            {
                 continue;
             }
             let lines: Vec<String> = entry
@@ -209,7 +216,9 @@ mod tests {
         }
         .normalized();
 
-        let ctx = store.context_for_app("chrome.exe", "Excalidraw — Diagram").unwrap();
+        let ctx = store
+            .context_for_app("chrome.exe", "Excalidraw — Diagram")
+            .unwrap();
         assert!(ctx.contains("Prefer Mermaid import"));
         assert!(ctx.contains("never authorize"));
         assert!(!ctx.contains("<developer>"));

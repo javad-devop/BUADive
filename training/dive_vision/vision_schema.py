@@ -1,11 +1,12 @@
-"""Unified 4-mode schema, GBNF grammar, strict parser, and evaluator for Dive-Vision-0.8B.
+"""Unified 5-mode schema, GBNF grammar, strict parser, and evaluator for Dive-Vision-0.8B v2.
 
 Base architecture: Qwen3.5-0.8B (initialized from Apache-2.0 OmniJev/OneJev-0.8B).
-Unifies FOUR capabilities into ONE ~650-750 MB GGUF + mmproj model:
-  Mode A (dom_ril)   : Fast UIA/AT-SPI DOM -> RIL v2 desktop reflex (0 image tokens, ~150ms)
-  Mode B (vision_ril): Single-frame 240p/360p pixel grounding -> RIL v2 (`0..1000` coords)
-  Mode C (stream_ril): 2-frame DXGI live motion/game stream -> RIL v2 (`key!`/`click!`/`done!`)
-  Mode D (onejev)    : Exact OneJev `qev-labels-v2` single-letter calibrated judge (voice + visual)
+Unifies FIVE capabilities into ONE ~620-750 MB GGUF + fine-tuned mmproj model:
+  Mode A (dom_ril)        : Fast UIA/AT-SPI DOM -> RIL v2 desktop reflex (0 image tokens, ~120ms)
+  Mode B (vision_ril)     : High-res 480p (768-tok) + 1:1 native 448x448 foveated zoom pixel grounding
+  Mode C (stream_ril)     : 2-frame DXGI live motion/game stream -> RIL v2 (`key!`/`click!`/`done!`)
+  Mode D (onejev)         : Exact OneJev `qev-labels-v2` single-letter calibrated judge (voice + visual)
+  Mode E (live_eyes)      : Continuous zero-think 1-line scene observer (`VIEW | VISIBLE | STATE`)
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import re
 from dataclasses import dataclass
 from typing import Optional
 
+# Byte-identical to `crates/buadive-providers/src/ril.rs`!
 DOM_RIL_SYSTEM = (
     "RIL desktop reflex. Emit ONLY one «...» command. Never think or explain.\n"
     'Verbs: click!id|x,y | dbl!id | rclick!id | toggle!id | select!id | annotate!id|x,y | '
@@ -43,6 +45,14 @@ STREAM_RIL_SYSTEM = (
 ONEJEV_SYSTEM = (
     "Apply the question to the state. Choose exactly one of the listed options. "
     "Respond with only its uppercase letter, with no explanation or reasoning."
+)
+
+# Byte-identical to `crates/buadive-providers/src/onejev.rs::LIVE_EYES_SYSTEM_PROMPT`!
+LIVE_EYES_SYSTEM = (
+    "You are BUA Dive's fast local visual observer. "
+    "Describe the live desktop screen in ONE concise factual line (<=35 words, no markdown, no reasoning): "
+    "VIEW: <active page/app/view> | VISIBLE: <key visual controls, overlays, modals, canvases, or badges> | "
+    "STATE: <ready|loading|popup|blocked>."
 )
 
 # Single-line action alternation for llama.cpp GBNF compatibility (`b818dca` lesson!).
@@ -90,6 +100,10 @@ EID_RE = re.compile(r"^e\d{1,3}$")
 COORD_RE = re.compile(r"^(\d{1,4}),(\d{1,4})$")
 SCROLL_RE = re.compile(r"^(up|down|left|right),\d{1,2}(,e\d{1,3})?$")
 KEY_RE = re.compile(r"^[a-z0-9+_]{1,32}$")
+LIVE_EYES_RE = re.compile(
+    r"VIEW:\s*(.+?)\s*\|\s*VISIBLE:\s*(.+?)\s*\|\s*STATE:\s*(ready|loading|popup|blocked)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -236,13 +250,14 @@ def score_visual_grounding(
     pred_ril: str,
     gold_ril: str,
     bbox_norm: Optional[list[int]] = None,
+    strict_bbox: bool = False,
 ) -> tuple[bool, bool, float]:
     """Returns (syntax_ok, hit, l2_norm_error).
 
     A visual grounding prediction hits if:
     - Verb matches (`click` vs `annotate` strictly enforced!) AND
     - Predicted (x,y) falls inside ground-truth bbox `[x1, y1, x2, y2]` (in 0..1000)
-      OR within 75 normalized units (7.5% of screen) of gold center when bbox is tiny/absent.
+      (exact bbox when `strict_bbox=True`, else 12-unit pad or <= 65-unit L2).
     """
     p_steps = parse_ril(pred_ril, allow_missing_open=True)
     g_steps = parse_ril(gold_ril, allow_missing_open=True)
@@ -262,7 +277,18 @@ def score_visual_grounding(
     in_bbox = False
     if bbox_norm and len(bbox_norm) == 4:
         x1, y1, x2, y2 = bbox_norm
-        # 15-unit (1.5%) tolerance pad around thin buttons/icons
-        in_bbox = (x1 - 15) <= pxy[0] <= (x2 + 15) and (y1 - 15) <= pxy[1] <= (y2 + 15)
-    hit = in_bbox or dist <= 0.075
+        pad = 0 if strict_bbox else 12
+        in_bbox = (x1 - pad) <= pxy[0] <= (x2 + pad) and (y1 - pad) <= pxy[1] <= (y2 + pad)
+    hit = in_bbox if strict_bbox else (in_bbox or dist <= 0.065)
     return (True, hit, round(dist, 4))
+
+
+def score_live_eyes(pred: str, gold: str) -> tuple[bool, bool]:
+    """Returns (format_ok, state_match) for Mode E `[LIVE EYES]` outputs."""
+    pm = LIVE_EYES_RE.search(pred.strip())
+    gm = LIVE_EYES_RE.search(gold.strip())
+    if not pm:
+        return (False, False)
+    if not gm:
+        return (True, True)
+    return (True, pm.group(3).lower() == gm.group(3).lower())

@@ -28,11 +28,7 @@ impl Resampler16k {
         let channels = channels.max(1);
         let step = src_rate as f64 / 16000.0;
         // Cutoff at 0.90 of the Nyquist limit of the lower rate to eliminate aliasing cleanly
-        let cutoff_ratio = if src_rate > 16000 {
-            0.90 / step
-        } else {
-            0.95
-        };
+        let cutoff_ratio = if src_rate > 16000 { 0.90 / step } else { 0.95 };
         let half_taps = 8usize; // 17-tap Hann-windowed sinc kernel
         Self {
             src_rate,
@@ -71,7 +67,11 @@ impl Resampler16k {
             return interleaved
                 .iter()
                 .map(|&s| {
-                    let clean = if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 };
+                    let clean = if s.is_finite() {
+                        s.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
                     self.highpass_16k(clean)
                 })
                 .collect();
@@ -81,7 +81,11 @@ impl Resampler16k {
         self.buf.reserve(frames);
         if self.channels == 1 {
             for &s in interleaved {
-                self.buf.push(if s.is_finite() { s.clamp(-1.0, 1.0) } else { 0.0 });
+                self.buf.push(if s.is_finite() {
+                    s.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                });
             }
         } else {
             if self.locked_channel.is_none() {
@@ -120,7 +124,11 @@ impl Resampler16k {
                         sum / self.channels as f32
                     }
                 };
-                self.buf.push(if v.is_finite() { v.clamp(-1.0, 1.0) } else { 0.0 });
+                self.buf.push(if v.is_finite() {
+                    v.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                });
             }
         }
 
@@ -199,8 +207,15 @@ mod tests {
             out.extend(r.push_interleaved(&chunk));
         }
         // Expect ~16000 output samples and clean non-clipped amplitude ~0.5
-        assert!((out.len() as i32 - 16000).abs() < 40, "got {} samples", out.len());
-        let peak = out[200..15000].iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+        assert!(
+            (out.len() as i32 - 16000).abs() < 40,
+            "got {} samples",
+            out.len()
+        );
+        let peak = out[200..15000]
+            .iter()
+            .map(|s| s.abs())
+            .fold(0.0f32, f32::max);
         assert!(peak > 0.45 && peak < 0.55, "unexpected peak {}", peak);
     }
 }

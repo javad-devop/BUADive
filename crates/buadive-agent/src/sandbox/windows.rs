@@ -3,15 +3,15 @@ use anyhow::Result;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use windows::core::w;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetWindowTextW,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage,
-    BM_GETCHECK, CS_HREDRAW, CS_VREDRAW, HMENU, MSG, SW_SHOWNORMAL, WM_COMMAND, WM_DESTROY,
-    WNDCLASSW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    BM_GETCHECK, CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW,
+    GetMessageW, GetWindowTextW, HMENU, MSG, PostQuitMessage, RegisterClassW, SW_SHOWNORMAL,
+    SendMessageW, SetWindowTextW, ShowWindow, TranslateMessage, WM_COMMAND, WM_DESTROY, WNDCLASSW,
+    WS_BORDER, WS_CAPTION, WS_CHILD, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
 };
+use windows::core::w;
 
 const ID_EDIT_QUERY: usize = 101;
 const ID_BTN_SUBMIT: usize = 102;
@@ -99,7 +99,8 @@ unsafe extern "system" fn sandbox_wnd_proc(
                     st.submitted_text = st.query_text.clone();
                     updated = true;
                 } else if ctrl_id == ID_CHK_TURBO {
-                    let checked = unsafe { SendMessageW(chk_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)) };
+                    let checked =
+                        unsafe { SendMessageW(chk_hwnd, BM_GETCHECK, WPARAM(0), LPARAM(0)) };
                     st.turbo_enabled = checked.0 != 0;
                     updated = true;
                 } else if ctrl_id == ID_BTN_COUNTER {

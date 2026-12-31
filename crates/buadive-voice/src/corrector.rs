@@ -107,15 +107,49 @@ impl ContextSpeechCorrector {
 
         // Never touch anything containing credential markers.
         let low_full = original.to_ascii_lowercase();
-        if ["password", "passcode", "api key", "secret", "otp", "pin code", "verification code"]
+        if [
+            "password",
+            "passcode",
+            "api key",
+            "secret",
+            "otp",
+            "pin code",
+            "verification code",
+        ]
+        .iter()
+        .any(|kw| low_full.contains(kw))
+            || [
+                "пароль",
+                "пин-код",
+                "код подтверждения",
+                "секретный код",
+                "kata sandi",
+                "kode verifikasi",
+            ]
             .iter()
-            .any(|kw| low_full.contains(kw))
-            || ["пароль", "пин-код", "код подтверждения", "секретный код", "kata sandi", "kode verifikasi"]
-                .iter()
-                .any(|kw| original.to_lowercase().contains(kw))
-            || ["كلمة السر", "كلمه السر", "كلمة المرور", "كلمه المرور", "رمز التحقق", "الرقم السري"]
-                .iter()
-                .any(|kw| buadive_core::arabic::normalize(&original).contains(kw))
+            .any(|kw| original.to_lowercase().contains(kw))
+            || [
+                "كلمة السر",
+                "كلمه السر",
+                "كلمة المرور",
+                "كلمه المرور",
+                "رمز التحقق",
+                "الرقم السري",
+            ]
+            .iter()
+            .any(|kw| buadive_core::arabic::normalize(&original).contains(kw))
+            || [
+                "mot de passe",
+                "code secret",
+                "code pin",
+                "code de verification",
+                "cle api",
+                "code de confirmation",
+            ]
+            .iter()
+            .any(|kw| buadive_core::french::fold(&original).contains(kw))
+            || buadive_core::chinese::has_credential_marker(&original)
+            || buadive_core::bengali::has_credential_marker(&original)
         {
             return CorrectionOutcome {
                 raw_transcript: original.clone(),
@@ -148,6 +182,42 @@ impl ContextSpeechCorrector {
 
         // 2. Context-aware fuzzy matching against visible UIA labels / active window / custom vocab
         let ctx_snapshot = self.ctx.read().clone();
+        // Contextual phonetic repairs for common Cohere ASR mishears against installed/open apps:
+        // e.g. "open dr" -> "open Dia" when Dia is installed/open, "close pen" -> "close Paint".
+        let has_dia = ctx_snapshot
+            .installed_apps
+            .iter()
+            .chain(ctx_snapshot.visible_labels.iter())
+            .any(|s| s.eq_ignore_ascii_case("dia") || s.to_ascii_lowercase().contains("(dia)"))
+            || ctx_snapshot
+                .active_window_title
+                .to_ascii_lowercase()
+                .contains("dia");
+        if has_dia {
+            for &(from, to) in &[("open dr", "open Dia"), ("launch dr", "launch Dia")] {
+                if let Some(updated) = replace_phrase_ci(&working, from, to) {
+                    applied.push((from.to_string(), to.to_string()));
+                    working = updated;
+                }
+            }
+        }
+        let has_paint = ctx_snapshot
+            .installed_apps
+            .iter()
+            .chain(ctx_snapshot.visible_labels.iter())
+            .any(|s| s.to_ascii_lowercase().contains("paint"))
+            || ctx_snapshot
+                .active_window_title
+                .to_ascii_lowercase()
+                .contains("paint");
+        if has_paint {
+            for &(from, to) in &[("close pen", "close Paint"), ("open pen", "open Paint")] {
+                if let Some(updated) = replace_phrase_ci(&working, from, to) {
+                    applied.push((from.to_string(), to.to_string()));
+                    working = updated;
+                }
+            }
+        }
         let candidates = build_context_vocabulary(&ctx_snapshot);
         if fuzzy_names && !candidates.is_empty() {
             working = apply_context_vocab(&working, &candidates, &mut applied);
@@ -171,9 +241,16 @@ impl ContextSpeechCorrector {
                 }
             }
             let win_low = ctx_snapshot.active_window_title.to_ascii_lowercase();
-            let is_canvas = ["excalidraw", "paint", "figma", "miro", "whiteboard", "tldraw"]
-                .iter()
-                .any(|w| win_low.contains(w))
+            let is_canvas = [
+                "excalidraw",
+                "paint",
+                "figma",
+                "miro",
+                "whiteboard",
+                "tldraw",
+            ]
+            .iter()
+            .any(|w| win_low.contains(w))
                 || low_full.contains("boxes")
                 || low_full.contains("circle")
                 || low_full.contains("rectangle");
@@ -209,7 +286,10 @@ fn has_quote_before(s: &str, idx: usize) -> bool {
             if c != '\'' {
                 return false;
             }
-            let before = prefix[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+            let before = prefix[..i]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
             let after = s[i + 1..].chars().next().is_some_and(char::is_alphanumeric);
             !(before && after)
         })
@@ -226,14 +306,17 @@ fn split_stuck_verb_brand(s: &str) -> String {
             in_quote = !in_quote;
         }
         if !in_quote {
-            if let Some(split) = ["say", "write", "type", "open", "draw"].iter().find_map(|v| {
-                tok.strip_prefix(v).and_then(|rest| {
-                    rest.chars()
-                        .next()
-                        .filter(|c| c.is_ascii_uppercase())
-                        .map(|_| format!("{v} {rest}"))
+            if let Some(split) = ["say", "write", "type", "open", "draw"]
+                .iter()
+                .find_map(|v| {
+                    tok.strip_prefix(v).and_then(|rest| {
+                        rest.chars()
+                            .next()
+                            .filter(|c| c.is_ascii_uppercase())
+                            .map(|_| format!("{v} {rest}"))
+                    })
                 })
-            }) {
+            {
                 out.push(split);
                 continue;
             }
@@ -253,8 +336,14 @@ fn protected_payload_start(s: &str) -> usize {
         if let Some(pos) = s.find(q) {
             // Skip apostrophes inside contractions like "don't" or "MrBeast's"
             if q == '\'' {
-                let before_alnum = s[..pos].chars().next_back().is_some_and(|c| c.is_alphanumeric());
-                let after_alnum = s[pos + 1..].chars().next().is_some_and(|c| c.is_alphanumeric());
+                let before_alnum = s[..pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric());
+                let after_alnum = s[pos + 1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric());
                 if before_alnum && after_alnum {
                     continue;
                 }
@@ -451,9 +540,30 @@ fn apply_context_vocab(
 fn is_common_english_word(w: &str) -> bool {
     matches!(
         w,
-        "search" | "popular" | "videos" | "channel" | "window" | "browser" | "button" | "scroll"
-            | "please" | "second" | "minute" | "folder" | "before" | "change" | "switch" | "return"
-            | "delete" | "remove" | "cancel" | "finish" | "upload" | "create" | "making" | "trying"
+        "search"
+            | "popular"
+            | "videos"
+            | "channel"
+            | "window"
+            | "browser"
+            | "button"
+            | "scroll"
+            | "please"
+            | "second"
+            | "minute"
+            | "folder"
+            | "before"
+            | "change"
+            | "switch"
+            | "return"
+            | "delete"
+            | "remove"
+            | "cancel"
+            | "finish"
+            | "upload"
+            | "create"
+            | "making"
+            | "trying"
     )
 }
 
@@ -493,7 +603,10 @@ mod tests {
 
         // Dictated comment payload stays 100% verbatim!
         let c1 = corr.correct("Open You Tube and comment 'x cali draw is awesome'");
-        assert_eq!(c1.corrected, "Open YouTube and comment 'x cali draw is awesome'");
+        assert_eq!(
+            c1.corrected,
+            "Open YouTube and comment 'x cali draw is awesome'"
+        );
 
         // Message after "type " stays 100% verbatim!
         let c2 = corr.correct("Go to Whats App and type get hub code x");
@@ -516,7 +629,10 @@ mod tests {
         ] {
             assert_eq!(corr.correct(text).corrected, text);
         }
-        assert_eq!(corr.correct("افتح x cali draw").corrected, "افتح Excalidraw");
+        assert_eq!(
+            corr.correct("افتح x cali draw").corrected,
+            "افتح Excalidraw"
+        );
     }
 
     #[test]
@@ -525,9 +641,19 @@ mod tests {
         c.set_installed_apps(vec!["Kalendar".into()]);
         // "kalender" is the Indonesian word, one letter away from the app name.
         assert_eq!(c.correct("Buka kalender").corrected, "Buka Kalendar");
-        assert_eq!(c.correct_with("Buka kalender", false).corrected, "Buka kalender");
-        assert_eq!(c.correct_with("Buka you tube", false).corrected, "Buka YouTube");
-        for text in ["Ketik saya suka you tube", "Balas git hub sudah siap", "Kata sandi saya git hub"] {
+        assert_eq!(
+            c.correct_with("Buka kalender", false).corrected,
+            "Buka kalender"
+        );
+        assert_eq!(
+            c.correct_with("Buka you tube", false).corrected,
+            "Buka YouTube"
+        );
+        for text in [
+            "Ketik saya suka you tube",
+            "Balas git hub sudah siap",
+            "Kata sandi saya git hub",
+        ] {
             assert_eq!(c.correct_with(text, false).corrected, text);
         }
     }
@@ -536,12 +662,23 @@ mod tests {
     fn russian_word_forms_and_dictation_stay_verbatim() {
         let corr = ContextSpeechCorrector::new();
         corr.set_installed_apps(vec!["Проводник".into()]);
-        for text in ["Открой проводники", "Перенапиши это письмо", "Напиши x cali draw", "Введи мой пароль x cali draw"] {
+        for text in [
+            "Открой проводники",
+            "Перенапиши это письмо",
+            "Напиши x cali draw",
+            "Введи мой пароль x cali draw",
+        ] {
             assert_eq!(corr.correct(text).corrected, text);
         }
-        assert_eq!(corr.correct("Открой x cali draw").corrected, "Открой Excalidraw");
+        assert_eq!(
+            corr.correct("Открой x cali draw").corrected,
+            "Открой Excalidraw"
+        );
         // The same boundary in English, with a non-empty vocabulary.
-        assert_eq!(corr.correct("type hello there").corrected, "type hello there");
+        assert_eq!(
+            corr.correct("type hello there").corrected,
+            "type hello there"
+        );
     }
 
     #[test]
@@ -562,13 +699,42 @@ mod tests {
             "Okay now built two boxes in which sayOpenAI in the other say and draw a pic and then make them be joined with a nine",
         );
         assert!(c1.corrected.contains("say OpenAI"), "got: {}", c1.corrected);
-        assert!(c1.corrected.contains("say Anthropic"), "got: {}", c1.corrected);
-        assert!(c1.corrected.contains("joined with a line"), "got: {}", c1.corrected);
+        assert!(
+            c1.corrected.contains("say Anthropic"),
+            "got: {}",
+            c1.corrected
+        );
+        assert!(
+            c1.corrected.contains("joined with a line"),
+            "got: {}",
+            c1.corrected
+        );
 
         let c2 = corr.correct("go to xkly draw");
         assert_eq!(c2.corrected, "go to Excalidraw");
 
         let c3 = corr.correct("open d3 code");
         assert_eq!(c3.corrected, "open T3 Code");
+    }
+
+    #[test]
+    fn repairs_contextual_dia_and_paint_mishears_when_installed_or_open() {
+        let corr = ContextSpeechCorrector::new();
+        // Without Dia/Paint context, leave "open dr" / "close pen" untouched
+        assert_eq!(corr.correct("Open DR please.").corrected, "Open DR please.");
+        assert_eq!(
+            corr.correct("Okay, can you close pen?").corrected,
+            "Okay, can you close pen?"
+        );
+
+        corr.set_installed_apps(vec!["Dia".into(), "Paint".into()]);
+        assert_eq!(
+            corr.correct("Open DR please.").corrected,
+            "open Dia please."
+        );
+        assert_eq!(
+            corr.correct("Okay, can you close pen?").corrected,
+            "Okay, can you close Paint?"
+        );
     }
 }

@@ -1,3 +1,4 @@
+use crate::cli_version::OutdatedCli;
 use buadive_core::{ProviderKind, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
@@ -22,6 +23,10 @@ pub struct ProviderStatus {
     pub command: String,
     pub executable_path: Option<String>,
     pub installed: bool,
+    /// Set when the CLI is too old to sign in or run. Its account is then not probed. Kept until a
+    /// supported version is confirmed, even while the executable is missing: see `needs_update`.
+    #[serde(default)]
+    pub outdated: Option<OutdatedCli>,
     /// None for unsupported probes, timeouts and unrecognized CLI errors.
     #[serde(default)]
     pub signed_in: Option<bool>,
@@ -34,6 +39,13 @@ pub struct ProviderStatus {
     pub supports_vision: bool,
     pub models: Vec<ModelInfo>,
     pub source: String,
+}
+
+impl ProviderStatus {
+    /// The update to offer. A CLI that has been removed is missing, not outdated.
+    pub fn needs_update(&self) -> Option<&OutdatedCli> {
+        self.outdated.as_ref().filter(|_| self.installed)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -95,11 +107,13 @@ impl ProviderCapabilities {
                 supports_sidecar_compaction: false,
                 supports_persistent_session: true,
             },
-            ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => Self {
-                supports_streaming_actions: true,
-                supports_sidecar_compaction: true,
-                supports_persistent_session: true,
-            },
+            ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok => {
+                Self {
+                    supports_streaming_actions: true,
+                    supports_sidecar_compaction: true,
+                    supports_persistent_session: true,
+                }
+            }
             ProviderKind::FreebuffByok => Self {
                 supports_streaming_actions: false,
                 supports_sidecar_compaction: true,

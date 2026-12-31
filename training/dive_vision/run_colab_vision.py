@@ -1,11 +1,12 @@
-"""End-to-end Colab Pro A100 runner for Dive-Vision-0.8B (Unified Reflex + Vision + OneJev).
+"""End-to-end Colab Pro A100 runner for Dive-Vision-0.8B v2 (Real-Time Eyes & Foveated Hands).
 
 Pipeline:
 1. Verifies GPU & installs/checks Qwen3.5 multimodal deps (`transformers`, `datasets`, `pillow`, `gguf`)
-2. Builds 4-mode multimodal dataset (~45K rows: UIA DOM + Mind2Web + WaveUI + ShowUI + 2-frame DXGI + OneJev)
-3. Full-param BF16 SFT of merger+LM on `OmniJev/OneJev-0.8B` (Qwen3.5-0.8B) with `MaskedVlmTrainer`
-4. Evaluates all 4 modes on held-out val splits
-5. Exports domain-imatrix `Q4_K_M` + `Q5_K_M` GGUFs + `mmproj-Q8_0.gguf` + live `llama-server` smoke test
+2. Builds v2 5-mode high-res dataset (~60K+ rows: 480p 896px WaveUI + ShowUI-desktop + unpacked ShowUI-web
+   + 1:1 native 448x448 foveated zoom crops + continuous `[LIVE EYES]` + 2-frame stream + DOM RIL + OneJev)
+3. Full-param BF16 SFT on `OmniJev/OneJev-0.8B` with UNFROZEN ViT (0.35x LR) at 768 vision tokens
+4. Evaluates all 5 modes + End-to-End 2-Stage Foveated Grounding + Zero-Shot ScreenSpot Desktop+Web
+5. Exports domain-imatrix `Q4_K_M` + `Q5_K_M` GGUFs + fine-tuned `mmproj-Q8_0.gguf` + 4-endpoint smoke test
 6. Uploads to `alisharjeell/dive-vision-0.8b` & `alisharjeell/dive-vision-0.8b-gguf`.
 """
 
@@ -34,9 +35,9 @@ def main() -> None:
         import datasets, gguf, huggingface_hub, PIL, sentencepiece, transformers  # noqa: F401
         from transformers import AutoConfig, AutoModelForImageTextToText  # noqa: F401
         AutoConfig.from_pretrained("OmniJev/OneJev-0.8B", trust_remote_code=True)
-        print(f"[colab] Deps & qwen3_5 ready (transformers={transformers.__version__}, datasets={datasets.__version__})", flush=True)
+        print(f"[colab-v2] Deps & qwen3_5 ready (transformers={transformers.__version__}, datasets={datasets.__version__})", flush=True)
     except Exception as e:
-        print(f"[colab] Installing/upgrading deps for qwen3_5 ({e})...", flush=True)
+        print(f"[colab-v2] Installing/upgrading deps for qwen3_5 ({e})...", flush=True)
         need_install = True
     if need_install:
         run([
@@ -49,54 +50,56 @@ def main() -> None:
     if hf_token:
         from huggingface_hub import login
         login(token=hf_token, add_to_git_credential=False)
-        print("[colab] Logged in to Hugging Face Hub.", flush=True)
+        print("[colab-v2] Logged in to Hugging Face Hub.", flush=True)
 
-    data_dir = Path("/content/dive_vision_data")
-    ckpt_dir = Path("/content/dive_vision_ckpt")
-    gguf_dir = Path("/content/dive_vision_gguf")
+    data_dir = Path("/content/dive_vision_v2_data")
+    ckpt_dir = Path("/content/dive_vision_v2_ckpt")
+    gguf_dir = Path("/content/dive_vision_v2_gguf")
 
     import torch
     vram_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3) if torch.cuda.is_available() else 0
     is_t4_class = vram_gb < 20
 
-    print("=== STEP 1: BUILD 4-MODE MULTIMODAL DATASET ===", flush=True)
-    if (data_dir / "train.jsonl").exists() and (data_dir / "val.jsonl").exists() and (data_dir / "imatrix_calib.txt").exists():
-        print(f"[colab] Reusing existing dataset in {data_dir}", flush=True)
+    print("=== STEP 1: BUILD v2 HIGH-RES 5-MODE DATASET (480p + 1:1 ZOOM + LIVE EYES) ===", flush=True)
+    if (data_dir / "train.jsonl").exists() and (data_dir / "val_foveated.jsonl").exists() and (data_dir / "imatrix_calib.txt").exists():
+        print(f"[colab-v2] Reusing existing v2 dataset in {data_dir}", flush=True)
     else:
         ds_args = (
             [
-                "--n-dom-synth", "5000", "--n-mind2web", "3000",
-                "--n-waveui", "4800", "--n-showui-desktop", "2400", "--n-showui-web", "1600",
-                "--n-stream", "2200", "--n-gh-highlight", "800",
-                "--n-onejev-voice", "2200", "--n-onejev-visual", "1800",
+                "--max-edge", "768",
+                "--n-dom-synth", "3500", "--n-mind2web", "1800",
+                "--n-waveui", "6500", "--n-showui-desktop", "3800", "--n-showui-web-pages", "1500",
+                "--n-stream", "1600", "--n-gh-highlight", "900", "--n-chess", "700",
+                "--n-onejev-voice", "1500", "--n-onejev-visual", "1500", "--n-eyes-states", "1500",
             ]
             if is_t4_class
             else [
-                "--n-dom-synth", "10000", "--n-mind2web", "5500",
-                "--n-waveui", "10000", "--n-showui-desktop", "4500", "--n-showui-web", "3500",
-                "--n-stream", "4000", "--n-gh-highlight", "1000",
-                "--n-onejev-voice", "3800", "--n-onejev-visual", "3200",
+                "--max-edge", "896",
+                "--n-dom-synth", "7500", "--n-mind2web", "3500",
+                "--n-waveui", "12000", "--n-showui-desktop", "6500", "--n-showui-web-pages", "0",
+                "--n-os-atlas-screens", "2400",
+                "--n-stream", "3200", "--n-gh-highlight", "1200", "--n-chess", "900",
+                "--n-onejev-voice", "2800", "--n-onejev-visual", "2600", "--n-eyes-states", "2000",
             ]
         )
         run([sys.executable, str(WORK / "build_vision_dataset.py"), "--out-dir", str(data_dir), *ds_args], cwd=WORK)
 
-    print("=== STEP 2: UNIFIED 4-MODE SFT (OmniJev/OneJev-0.8B -> Dive-Vision-0.8B) ===", flush=True)
+    print("=== STEP 2: UNIFIED 5-MODE HIGH-RES SFT (UNFROZEN ViT @ 768 TOKENS) ===", flush=True)
     os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
     if vram_gb >= 70:
-        bs, ga, epochs, lr, max_len, extra = "16", "4", "2.0", "3e-5", "896", []
+        bs, ga, epochs, lr, max_len, extra = "16", "4", "2.5", "4e-5", "1280", []
     elif vram_gb >= 38:
-        bs, ga, epochs, lr, max_len, extra = "8", "8", "2.0", "3e-5", "896", []
+        bs, ga, epochs, lr, max_len, extra = "8", "8", "2.5", "4e-5", "1280", []
     elif vram_gb >= 20:
-        bs, ga, epochs, lr, max_len, extra = "4", "16", "2.0", "3e-5", "896", []
+        bs, ga, epochs, lr, max_len, extra = "4", "16", "2.0", "4e-5", "1280", []
     else:
-        # T4 16GB Turing: LoRA r=32 (+ full trainable merger), length-grouped, no grad-ckpt -> ~2.9x faster!
         try:
             import peft  # noqa: F401
         except Exception:
             run([sys.executable, "-m", "pip", "install", "-q", "peft"])
-        bs, ga, epochs, lr, max_len, extra = "4", "8", "1.0", "1.5e-4", "512", ["--use-lora", "--lora-r", "32"]
+        bs, ga, epochs, lr, max_len, extra = "2", "16", "1.5", "1.5e-4", "1024", ["--use-lora", "--lora-r", "64", "--max-vision-tokens", "640"]
     print(
-        f"[colab] Detected {vram_gb:.1f} GB VRAM -> bs={bs}, ga={ga}, epochs={epochs}, lr={lr}, max_len={max_len}, extra={extra}",
+        f"[colab-v2] Detected {vram_gb:.1f} GB VRAM -> bs={bs}, ga={ga}, epochs={epochs}, lr={lr}, max_len={max_len}, extra={extra}",
         flush=True,
     )
 
@@ -109,8 +112,9 @@ def main() -> None:
         "--batch-size", bs,
         "--grad-accum", ga,
         "--lr", lr,
+        "--vit-lr-mult", "0.35",
         "--max-len", max_len,
-        "--freeze-vision",
+        "--max-vision-tokens", "768",
         *extra,
     ]
     if hf_token:
@@ -118,20 +122,20 @@ def main() -> None:
     run(train_cmd, cwd=WORK)
 
     best_model = Path((ckpt_dir / "BEST_MODEL_PATH.txt").read_text().strip())
-    print(f"=== STEP 3: DOMAIN-IMATRIX GGUF + MMPROJ EXPORT ({best_model}) ===", flush=True)
+    print(f"=== STEP 3: DOMAIN-IMATRIX GGUF + FINE-TUNED MMPROJ EXPORT ({best_model}) ===", flush=True)
     export_cmd = [
         sys.executable, str(WORK / "export_vision_gguf.py"),
         "--model-dir", str(best_model),
         "--calib-file", str(data_dir / "imatrix_calib.txt"),
         "--metrics-file", str(ckpt_dir / "vision_metrics.json"),
-        "--sample-img", str(data_dir / "imgs" / "gh_star_00000.jpg"),
+        "--sample-img", str(data_dir / "imgs" / "gh480_00000.jpg"),
         "--out-dir", str(gguf_dir),
     ]
     if hf_token:
         export_cmd.extend(["--hf-repo", "alisharjeell/dive-vision-0.8b-gguf"])
     run(export_cmd, cwd=WORK)
 
-    print("=== DONE! DIVE-VISION-0.8B ARTIFACTS READY ===", flush=True)
+    print("=== DONE! DIVE-VISION-0.8B v2 ARTIFACTS READY ===", flush=True)
     run(["ls", "-lh", str(gguf_dir)])
 
 

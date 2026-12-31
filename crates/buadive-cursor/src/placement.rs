@@ -62,7 +62,12 @@ impl ScreenMap {
                 luma[at] = luma[at - stride] + light;
             }
         }
-        Some(Self { cols, rows, detail, luma })
+        Some(Self {
+            cols,
+            rows,
+            detail,
+            luma,
+        })
     }
 
     fn sum(&self, of: &[i64], x: usize, y: usize, w: usize, h: usize) -> i64 {
@@ -77,7 +82,11 @@ impl ScreenMap {
         }
         let (left, top) = (x.saturating_sub(PAD), y.saturating_sub(PAD));
         let (right, bottom) = ((x + w + PAD).min(self.cols), (y + h + PAD).min(self.rows));
-        Some(Area { x, y, covered: self.sum(&self.detail, left, top, right - left, bottom - top) })
+        Some(Area {
+            x,
+            y,
+            covered: self.sum(&self.detail, left, top, right - left, bottom - top),
+        })
     }
 
     /// The position covering the least, preferring the upper middle between equally good ones.
@@ -87,11 +96,17 @@ impl ScreenMap {
             return None;
         }
         let ideal = ((self.cols - w) as f32 / 2., (self.rows - h) as f32 / 3.);
-        (top..=self.rows - h - MARGIN).step_by(3)
-            .flat_map(|y| (MARGIN..=self.cols - w - MARGIN).step_by(3).map(move |x| (x, y)))
+        (top..=self.rows - h - MARGIN)
+            .step_by(3)
+            .flat_map(|y| {
+                (MARGIN..=self.cols - w - MARGIN)
+                    .step_by(3)
+                    .map(move |x| (x, y))
+            })
             .filter_map(|(x, y)| self.at(x, y, w, h))
             .min_by_key(|a| {
-                let off = (a.x as f32 - ideal.0).abs() / self.cols as f32 + (a.y as f32 - ideal.1).abs() / self.rows as f32;
+                let off = (a.x as f32 - ideal.0).abs() / self.cols as f32
+                    + (a.y as f32 - ideal.1).abs() / self.rows as f32;
                 (a.covered.max(TRACE), (off * 1000.) as i64)
             })
     }
@@ -113,7 +128,9 @@ mod tests {
         let mut bgra = vec![base; COLS * ROWS * 4];
         for y in 0..ROWS {
             for x in 0..COLS {
-                if text(x, y) && x % 3 == 0 && y % 8 < 4 { bgra[(y * COLS + x) * 4..][..3].fill(ink); }
+                if text(x, y) && x % 3 == 0 && y % 8 < 4 {
+                    bgra[(y * COLS + x) * 4..][..3].fill(ink);
+                }
             }
         }
         ScreenMap::new(&bgra, COLS, ROWS).unwrap()
@@ -136,20 +153,32 @@ mod tests {
         let area = map.best(100, 60).unwrap();
         assert!(area.is_blank() && area.x >= 270, "{area:?}");
         // One line in an otherwise blank page is avoided too, although the average is low.
-        let map = screen(255, 90, |x, y| (100..300).contains(&x) && (104..108).contains(&y));
+        let map = screen(255, 90, |x, y| {
+            (100..300).contains(&x) && (104..108).contains(&y)
+        });
         let area = map.best(120, 60).unwrap();
-        assert!(area.is_blank() && (area.y > 108 || area.y + 60 < 104), "{area:?}");
+        assert!(
+            area.is_blank() && (area.y > 108 || area.y + 60 < 104),
+            "{area:?}"
+        );
     }
 
     #[test]
     fn it_moves_only_when_text_is_covered_and_another_place_is_clearly_better() {
         let map = screen(20, 200, |x, _| x < 200);
-        let (on_text, best) = (map.at(40, 120, 100, 40).unwrap(), map.best(100, 40).unwrap());
+        let (on_text, best) = (
+            map.at(40, 120, 100, 40).unwrap(),
+            map.best(100, 40).unwrap(),
+        );
         assert!(best.beats(&on_text) && !on_text.beats(&best));
         let blank = map.at(260, 200, 100, 40).unwrap();
         assert!(!best.beats(&blank), "a blank place is kept");
         // Text everywhere: every place is as bad, so it doesn't wander.
         let map = screen(20, 200, |_, _| true);
-        assert!(!map.best(100, 40).unwrap().beats(&map.at(40, 120, 100, 40).unwrap()));
+        assert!(
+            !map.best(100, 40)
+                .unwrap()
+                .beats(&map.at(40, 120, 100, 40).unwrap())
+        );
     }
 }

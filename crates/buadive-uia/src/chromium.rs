@@ -1,6 +1,6 @@
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, GetClassNameW, SendMessageTimeoutW, OBJID_CLIENT, SMTO_ABORTIFHUNG,
+    EnumChildWindows, GetClassNameW, OBJID_CLIENT, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
     WM_GETOBJECT,
 };
 

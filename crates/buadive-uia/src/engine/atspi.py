@@ -62,10 +62,11 @@ def bounds(obj, hwnd=None, interfaces=None):
         interfaces = optional(obj.get_interfaces) or ()
     if "Component" in interfaces:
         client = clients_by_id.get(hwnd)
-        coord = A.CoordType.WINDOW if client else A.CoordType.SCREEN
+        at = client.get("at") if client else None
+        coord = A.CoordType.WINDOW if at is not None else A.CoordType.SCREEN
         r = optional(lambda: obj.get_extents(coord))
         if r and 0 < r.width < 100000 and 0 < r.height < 100000:
-            x, y = client["at"] if client else (0, 0)
+            x, y = at if at is not None else (0, 0)
             x, y = x + r.x, y + r.y
             if abs(x) < 100000 and abs(y) < 100000:
                 return dict(left=x, top=y, right=x + r.width, bottom=y + r.height)
@@ -163,6 +164,8 @@ def windows():
                 continue
     if os.getenv("HYPRLAND_INSTANCE_SIGNATURE"):
         merge_hypr(result)
+    elif os.getenv("NIRI_SOCKET"):
+        merge_niri(result)
     return result
 
 
@@ -213,6 +216,84 @@ def merge_hypr(windows):
         )
     # Don't expose an ambiguous window again under its accessibility handle.
     # In particular, a previously pinned handle may have lost its association.
+    for hwnd in list(roots):
+        if hwnd >> 16 in pid_count and hwnd not in clients_by_id:
+            del roots[hwnd]
+    windows[:] = [w for w in windows if w["hwnd"] in clients_by_id or w["hwnd"] in roots]
+
+
+def merge_niri(windows):
+    raw_clients = json.loads(run("niri", "msg", "--json", "windows"))
+    workspaces = {
+        w["id"]: w for w in json.loads(run("niri", "msg", "--json", "workspaces"))
+    }
+    outputs = json.loads(run("niri", "msg", "--json", "outputs"))
+    clients = [
+        c for c in raw_clients
+        if c.get("pid") and c["pid"] != os.getppid()
+        and (c.get("app_id") or "").lower() != "buadive"
+    ]
+    by_pid = defaultdict(list)
+    for win in windows:
+        win["is_foreground"] = False
+        by_pid[win["hwnd"] >> 16].append(win)
+    pid_count = Counter(c["pid"] for c in clients)
+    title_count = Counter((c["pid"], c.get("title") or "") for c in clients)
+    for c in clients:
+        wid = c["id"]
+        title = c.get("title") or ""
+        app_id = c.get("app_id") or ""
+        pid = c["pid"]
+        candidates = by_pid[pid]
+        exact = [w for w in candidates if title and w["title"] == title]
+        win = None
+        if len(exact) == 1 and title_count[pid, title] == 1:
+            win = exact[0]
+        elif not exact and pid_count[pid] == 1:
+            frames = [w for w in candidates if w["class_name"] in ("frame", "window", "dialog")]
+            if len(frames) == 1:
+                win = frames[0]
+        if not win:
+            win = dict(
+                hwnd=-int(wid),
+                title=title,
+                process_name=app_id,
+                class_name=app_id,
+                rect=dict(left=0, top=0, right=0, bottom=0),
+            )
+            windows.append(win)
+        layout = c.get("layout") or {}
+        w_size = layout.get("window_size") or [0, 0]
+        w, h = int(round(w_size[0])), int(round(w_size[1]))
+        tile_pos = layout.get("tile_pos_in_workspace_view")
+        at = None
+        rect = win.get("rect") or dict(left=0, top=0, right=0, bottom=0)
+        if tile_pos is not None:
+            ws = workspaces.get(c.get("workspace_id"))
+            out = outputs.get(ws.get("output")) if ws else None
+            logical = (out or {}).get("logical") or {}
+            ox, oy = int(logical.get("x", 0)), int(logical.get("y", 0))
+            off = layout.get("window_offset_in_tile") or [0, 0]
+            x = ox + int(round(tile_pos[0] + off[0]))
+            y = oy + int(round(tile_pos[1] + off[1]))
+            at = [x, y]
+            rect = dict(left=x, top=y, right=x + w, bottom=y + h)
+        elif w > 0 and h > 0 and rect["right"] <= rect["left"]:
+            rect = dict(left=0, top=0, right=w, bottom=h)
+        clients_by_id[win["hwnd"]] = dict(
+            compositor="niri",
+            id=wid,
+            address=f"niri:{wid}",
+            at=at,
+        )
+        win.update(
+            title=title or win["title"],
+            process_name=win["process_name"] or app_id,
+            rect=rect,
+            is_minimized=False,
+            is_maximized=False,
+            is_foreground=bool(c.get("is_focused")),
+        )
     for hwnd in list(roots):
         if hwnd >> 16 in pid_count and hwnd not in clients_by_id:
             del roots[hwnd]
@@ -418,7 +499,10 @@ def manage(hwnd, action):
     if action == "Focus" and win["is_foreground"]:
         return
     if hwnd in clients_by_id:
-        return hypr_window(clients_by_id[hwnd], action)
+        client = clients_by_id[hwnd]
+        if client.get("compositor") == "niri":
+            return niri_window(client, action)
+        return hypr_window(client, action)
     if not os.getenv("WAYLAND_DISPLAY"):
         pid = hwnd >> 16
         if sum(w["hwnd"] >> 16 == pid and w["title"] == win["title"] for w in visible) != 1:

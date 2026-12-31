@@ -1,12 +1,12 @@
 //! Start Menu, Store app and `ShellExecute` launching.
-use super::{is_self_app_name, AppCatalog, InstalledApp};
-use anyhow::{anyhow, Context, Result};
+use super::{AppCatalog, InstalledApp, is_self_app_name};
+use anyhow::{Context, Result, anyhow};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows::core::PCWSTR;
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::core::PCWSTR;
 
 /// Instant apps and aliases.
 pub(super) const BUILTINS: &[(&str, &str)] = &[
@@ -94,7 +94,11 @@ fn index_start_apps_uwp(catalog: &AppCatalog) {
             });
         }
     }
-    guard.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    guard.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+    });
 }
 
 pub(super) fn alias(query: &str) -> Option<&'static str> {
@@ -115,6 +119,13 @@ pub(super) fn alias(query: &str) -> Option<&'static str> {
 }
 
 pub(super) fn open_private(normalized: &str) -> Result<Option<&'static str>> {
+    anyhow::ensure!(
+        (normalized.starts_with("https://") || normalized.starts_with("http://"))
+            && !normalized
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace()),
+        "Expected safe http/https URL"
+    );
     let candidates: &[(&str, &[&str], &str)] = &[
         (
             r"C:\Program Files\Google\Chrome\Application\chrome.exe",

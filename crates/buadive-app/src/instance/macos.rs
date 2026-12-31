@@ -43,7 +43,10 @@ pub fn claim(config: &Path) -> Option<Instance> {
             None
         }
     };
-    Some(Instance { lock: Mutex::new(lock), request })
+    Some(Instance {
+        lock: Mutex::new(lock),
+        request,
+    })
 }
 
 impl Instance {

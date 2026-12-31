@@ -12,10 +12,7 @@ const MAX_RTT_HISTORY: usize = 8;
 
 /// Standard HTTPS hostnames used only when raw DNS-over-HTTPS IPs (`1.1.1.1:443`, `8.8.8.8:443`)
 /// are blocked by an ISP, firewall, VPN, or IPv6-only/NAT64 network.
-const DEFAULT_FALLBACK_HOSTS: &[&str] = &[
-    "connectivitycheck.gstatic.com:443",
-    "github.com:443",
-];
+const DEFAULT_FALLBACK_HOSTS: &[&str] = &["connectivitycheck.gstatic.com:443", "github.com:443"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,7 +66,9 @@ impl NetworkSnapshot {
     pub fn notch_badge(&self) -> Option<String> {
         match &self.status {
             NetworkStatus::Offline { .. } => Some("No internet".into()),
-            NetworkStatus::Degraded { rtt_ms, loss_pct, .. } => {
+            NetworkStatus::Degraded {
+                rtt_ms, loss_pct, ..
+            } => {
                 if *loss_pct > 0 {
                     Some(format!("Unstable internet · {}ms", rtt_ms))
                 } else {
@@ -175,6 +174,18 @@ pub fn diagnose_provider_error(
         );
     }
 
+    if ["no longer available", "is not found for api version"]
+        .iter()
+        .any(|e| low.contains(e))
+    {
+        return (
+            FailureDiagnosis::InvalidModel,
+            format!(
+                "{provider_name} no longer offers {model_label}. Choose another model in Settings."
+            ),
+        );
+    }
+
     if [
         "model not found",
         "unknown model",
@@ -192,7 +203,9 @@ pub fn diagnose_provider_error(
         );
     }
 
-    let is_timeout = low.contains("timeout") || low.contains("timed out");
+    let is_timeout = ["timeout", "timed out", "deadline exceeded", "http 408"]
+        .iter()
+        .any(|s| low.contains(s));
     let is_transport = [
         "network is unreachable",
         "connection refused",
@@ -205,6 +218,13 @@ pub fn diagnose_provider_error(
         "network error",
         "broken pipe",
         "unexpected eof",
+        "codex turn stream closed unexpectedly",
+        "claude stream-json turn channel closed",
+        "rpc stream closed before response",
+        "stream disconnected before completion",
+        "connection was forcibly closed",
+        "connection aborted",
+        "temporary failure in name resolution",
         "server error (503",
         "server error (502",
         "server error (504",
@@ -240,6 +260,12 @@ pub fn diagnose_provider_error(
                     "{model_label} timed out (internet is healthy at {rtt_ms}ms). Retry or switch models in Settings."
                 ),
             ),
+            NetworkStatus::Healthy { .. } if low.contains("503") => (
+                FailureDiagnosis::TransportError,
+                format!(
+                    "{provider_name} is overloaded right now. Retry in a moment or choose another model in Settings."
+                ),
+            ),
             NetworkStatus::Healthy { rtt_ms } => (
                 FailureDiagnosis::TransportError,
                 format!(
@@ -258,6 +284,19 @@ pub fn diagnose_provider_error(
         };
     }
 
+    // "HTTP 403 Forbidden: reason": the provider's own words say what to fix.
+    let reason = raw
+        .split_once("HTTP ")
+        .and_then(|(_, r)| r.split_once(": "))
+        .map(|(_, r)| r.trim());
+    if let Some(reason) = reason.filter(|r| !r.is_empty()) {
+        let short: String = reason.chars().take(200).collect();
+        return (
+            FailureDiagnosis::InvalidModel,
+            format!("{model_label} unavailable. {provider_name} says: {short}"),
+        );
+    }
+
     (
         FailureDiagnosis::InvalidModel,
         format!("{model_label} unavailable. Choose a working model in Settings."),
@@ -266,7 +305,9 @@ pub fn diagnose_provider_error(
 
 pub fn detect_quota_or_rate_limit(raw: &str, provider: &str) -> Option<String> {
     let lower = raw.to_ascii_lowercase();
-    let label = if [
+    let label = if lower.contains("daily limit") {
+        "daily limit reached"
+    } else if [
         "quota reached",
         "quota exceeded",
         "quota exhausted",
@@ -573,7 +614,9 @@ mod tests {
             ..Default::default()
         };
         let offline = NetworkSnapshot {
-            status: NetworkStatus::Offline { detail: "down".into() },
+            status: NetworkStatus::Offline {
+                detail: "down".into(),
+            },
             ..Default::default()
         };
         let degraded = NetworkSnapshot {
@@ -595,23 +638,58 @@ mod tests {
         assert_eq!(kind, FailureDiagnosis::QuotaExceeded);
         assert!(msg.contains("Resets in 20m"));
 
+        for reason in [
+            "Codex turn stream closed unexpectedly",
+            "Claude stream-json turn channel closed",
+            "RPC stream closed before response 8",
+            "stream disconnected before completion",
+            "HTTP 408 Request Timeout",
+            "deadline exceeded",
+        ] {
+            let (kind, _) = diagnose_provider_error(reason, "test", "CLI", &degraded);
+            assert_eq!(kind, FailureDiagnosis::WeakInternet, "{reason}");
+        }
+        let (kind, _) = diagnose_provider_error(
+            "HTTP 401 unauthorized: stream disconnected before completion",
+            "test",
+            "CLI",
+            &degraded,
+        );
+        assert_eq!(kind, FailureDiagnosis::AuthRequired);
+
         // Timeout with healthy internet blames provider, NOT internet
-        let (kind, msg) = diagnose_provider_error("request timed out", "Gemini Helium", "Antigravity", &healthy);
+        let (kind, msg) = diagnose_provider_error(
+            "request timed out",
+            "Gemini Helium",
+            "Antigravity",
+            &healthy,
+        );
         assert_eq!(kind, FailureDiagnosis::ProviderTimeout);
         assert!(msg.contains("internet is healthy at 28ms"));
 
         // Timeout with weak internet warns about weak internet
-        let (kind, msg) = diagnose_provider_error("request timed out", "Gemini Helium", "Antigravity", &degraded);
+        let (kind, msg) = diagnose_provider_error(
+            "request timed out",
+            "Gemini Helium",
+            "Antigravity",
+            &degraded,
+        );
         assert_eq!(kind, FailureDiagnosis::WeakInternet);
         assert!(msg.contains("520ms"));
 
         // Transport failure when offline clearly reports No internet
-        let (kind, msg) = diagnose_provider_error("connection refused", "Gemini Helium", "Antigravity", &offline);
+        let (kind, msg) = diagnose_provider_error(
+            "connection refused",
+            "Gemini Helium",
+            "Antigravity",
+            &offline,
+        );
         assert_eq!(kind, FailureDiagnosis::Offline);
         assert!(msg.contains("No internet"));
 
         // Auth failure directs user to Settings
-        let (kind, msg) = diagnose_provider_error("HTTP 401 unauthorized", "Codex", "Codex", &healthy);
+        let (kind, msg) =
+            diagnose_provider_error("HTTP 401 unauthorized", "Codex", "Codex", &healthy);
         assert_eq!(kind, FailureDiagnosis::AuthRequired);
         assert!(msg.contains("Settings"));
 
@@ -645,6 +723,38 @@ mod tests {
         assert_eq!(kind, FailureDiagnosis::AuthRequired);
         assert!(msg.contains("Settings"), "{msg}");
 
+        // A retired model and other refusals say what the provider answered
+        let (kind, msg) = diagnose_provider_error(
+            "HTTP 404 Not Found: This model models/gemini-2.5-flash is no longer available to new users.",
+            "2.5 flash",
+            "Gemini",
+            &healthy,
+        );
+        assert_eq!(kind, FailureDiagnosis::InvalidModel);
+        assert_eq!(
+            msg,
+            "Gemini no longer offers 2.5 flash. Choose another model in Settings."
+        );
+        let (_, msg) = diagnose_provider_error(
+            "HTTP 403 Forbidden: Your project has been denied access.",
+            "Gemini Helium",
+            "Gemini",
+            &healthy,
+        );
+        assert_eq!(
+            msg,
+            "Gemini Helium unavailable. Gemini says: Your project has been denied access."
+        );
+
+        let (kind, msg) = diagnose_provider_error(
+            "HTTP 503 Service Unavailable: UNAVAILABLE: This model is currently experiencing high demand.",
+            "Gemini Helium",
+            "Gemini",
+            &healthy,
+        );
+        assert_eq!(kind, FailureDiagnosis::TransportError);
+        assert!(msg.starts_with("Gemini is overloaded right now."), "{msg}");
+
         // Gateway 503 with custom wording still diagnoses as transport/offline
         let (kind, _) = diagnose_provider_error(
             "HTTP 503 Service Unavailable: upstream overloaded",
@@ -666,7 +776,11 @@ mod tests {
         let mon = NetworkMonitor::with_endpoints(vec![addr]);
         let snap = mon.probe(true).await;
         let _ = accept.await;
-        assert!(snap.is_healthy(), "expected healthy loopback probe, got {:?}", snap.status);
+        assert!(
+            snap.is_healthy(),
+            "expected healthy loopback probe, got {:?}",
+            snap.status
+        );
     }
 
     #[tokio::test]
@@ -707,7 +821,11 @@ mod tests {
             vec![closed_addr.to_string()],
         );
         let snap = mon.probe(true).await;
-        assert!(snap.is_offline(), "expected offline when all probes fail, got {:?}", snap.status);
+        assert!(
+            snap.is_offline(),
+            "expected offline when all probes fail, got {:?}",
+            snap.status
+        );
     }
 
     #[tokio::test]

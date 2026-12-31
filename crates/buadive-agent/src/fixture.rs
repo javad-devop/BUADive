@@ -125,7 +125,12 @@ impl Dive4Fixture {
                     1,
                     "tab",
                     "YouTube",
-                    Rect { left: 180, top: 12, right: 340, bottom: 44 },
+                    Rect {
+                        left: 180,
+                        top: 12,
+                        right: 340,
+                        bottom: 44,
+                    },
                     self.active_tab == "YouTube",
                     None,
                     None,
@@ -135,7 +140,12 @@ impl Dive4Fixture {
                     2,
                     "doc",
                     "Document",
-                    Rect { left: 0, top: 80, right: 1920, bottom: 1080 },
+                    Rect {
+                        left: 0,
+                        top: 80,
+                        right: 1920,
+                        bottom: 1080,
+                    },
                     false,
                     None,
                     Some(if self.active_tab == "YouTube" {
@@ -156,10 +166,18 @@ impl Dive4Fixture {
                     1,
                     "doc",
                     "Article",
-                    Rect { left: 260, top: 120, right: 1620, bottom: 1020 },
+                    Rect {
+                        left: 260,
+                        top: 120,
+                        right: 1620,
+                        bottom: 1020,
+                    },
                     true,
                     None,
-                    Some(format!("https://example.local/article?offset={}", self.article_scroll_offset)),
+                    Some(format!(
+                        "https://example.local/article?offset={}",
+                        self.article_scroll_offset
+                    )),
                     vec![UiAction::Scroll],
                 );
                 for row in 0..8 {
@@ -168,7 +186,12 @@ impl Dive4Fixture {
                         10 + row as usize,
                         "text",
                         &format!("Paragraph {}", row + self.article_scroll_offset),
-                        Rect { left: 320, top: y, right: 1500, bottom: y + 64 },
+                        Rect {
+                            left: 320,
+                            top: y,
+                            right: 1500,
+                            bottom: y + 64,
+                        },
                         false,
                         None,
                         None,
@@ -185,7 +208,12 @@ impl Dive4Fixture {
                         10 + i as usize,
                         "item",
                         &format!("Nav {}", i + self.sidebar_scroll_offset),
-                        Rect { left: sidebar_left, top, right: sidebar_left + 260, bottom: top + 48 },
+                        Rect {
+                            left: sidebar_left,
+                            top,
+                            right: sidebar_left + 260,
+                            bottom: top + 48,
+                        },
                         false,
                         None,
                         None,
@@ -198,7 +226,12 @@ impl Dive4Fixture {
                         50 + i as usize,
                         "item",
                         &format!("Channel {}", i + self.popup_scroll_offset),
-                        Rect { left: popup_left, top, right: popup_left + 320, bottom: top + 56 },
+                        Rect {
+                            left: popup_left,
+                            top,
+                            right: popup_left + 320,
+                            bottom: top + 56,
+                        },
                         i == 2,
                         Some(UiLayer::Menu),
                         None,
@@ -213,7 +246,12 @@ impl Dive4Fixture {
                         1,
                         "link",
                         "Your profile",
-                        Rect { left: 1500, top: 140, right: 1780, bottom: 184 },
+                        Rect {
+                            left: 1500,
+                            top: 140,
+                            right: 1780,
+                            bottom: 184,
+                        },
                         false,
                         Some(UiLayer::Menu),
                         None,
@@ -223,7 +261,12 @@ impl Dive4Fixture {
                         2,
                         "link",
                         "Settings",
-                        Rect { left: 1500, top: 190, right: 1780, bottom: 234 },
+                        Rect {
+                            left: 1500,
+                            top: 190,
+                            right: 1780,
+                            bottom: 234,
+                        },
                         false,
                         Some(UiLayer::Menu),
                         None,
@@ -233,7 +276,12 @@ impl Dive4Fixture {
                         3,
                         "link",
                         "Sign out",
-                        Rect { left: 1500, top: 240, right: 1780, bottom: 284 },
+                        Rect {
+                            left: 1500,
+                            top: 240,
+                            right: 1780,
+                            bottom: 284,
+                        },
                         false,
                         Some(UiLayer::Menu),
                         None,
@@ -245,7 +293,12 @@ impl Dive4Fixture {
                         1,
                         "doc",
                         "Profile",
-                        Rect { left: 0, top: 80, right: 1920, bottom: 1080 },
+                        Rect {
+                            left: 0,
+                            top: 80,
+                            right: 1920,
+                            bottom: 1080,
+                        },
                         false,
                         None,
                         Some("https://github.com/fixture-user".into()),
@@ -259,7 +312,12 @@ impl Dive4Fixture {
                     1,
                     "edit",
                     "Add a comment…",
-                    Rect { left: 320, top: 220, right: 1200, bottom: 270 },
+                    Rect {
+                        left: 320,
+                        top: 220,
+                        right: 1200,
+                        bottom: 270,
+                    },
                     false,
                     None,
                     Some(self.main_comment_draft.clone()),
@@ -269,7 +327,12 @@ impl Dive4Fixture {
                     2,
                     "text",
                     "Replying to @target_author",
-                    Rect { left: 360, top: 610, right: 900, bottom: 640 },
+                    Rect {
+                        left: 360,
+                        top: 610,
+                        right: 900,
+                        bottom: 640,
+                    },
                     false,
                     None,
                     None,
@@ -279,7 +342,12 @@ impl Dive4Fixture {
                     3,
                     "edit",
                     "Add a comment…",
-                    Rect { left: 360, top: 648, right: 1200, bottom: 700 },
+                    Rect {
+                        left: 360,
+                        top: 648,
+                        right: 1200,
+                        bottom: 700,
+                    },
                     true,
                     None,
                     Some(self.reply_comment_draft.clone()),
@@ -293,14 +361,23 @@ impl Dive4Fixture {
                     1,
                     "chk",
                     "Like",
-                    Rect { left: 420, top: 520, right: 520, bottom: 560 },
+                    Rect {
+                        left: 420,
+                        top: 520,
+                        right: 520,
+                        bottom: 560,
+                    },
                     false,
                     None,
                     None,
                     vec![UiAction::Toggle],
                 );
                 if let Some(n) = nodes.last_mut() {
-                    n.state = Some(if checked { "checked".into() } else { "unchecked".into() });
+                    n.state = Some(if checked {
+                        "checked".into()
+                    } else {
+                        "unchecked".into()
+                    });
                 }
                 "Post - Fixture Browser"
             }
@@ -382,12 +459,19 @@ impl Dive4Fixture {
                         effect: "video_visible".into(),
                         monotonic_ms: self.elapsed_ms(),
                     });
-                    return Ok((action_id, Some("video_visible".into()), VerificationState::Verified));
+                    return Ok((
+                        action_id,
+                        Some("video_visible".into()),
+                        VerificationState::Verified,
+                    ));
                 }
                 Ok((action_id, None, VerificationState::Uncertain))
             }
             (FixtureScene::ArticleFocused, "scroll") => {
-                let dir = args.get("direction").and_then(|v| v.as_str()).unwrap_or("down");
+                let dir = args
+                    .get("direction")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("down");
                 let delta = if dir == "up" { -3 } else { 3 };
                 self.inputs.push(FixtureInputRecord {
                     action_id,
@@ -402,7 +486,11 @@ impl Dive4Fixture {
                     effect: "article_moved".into(),
                     monotonic_ms: self.elapsed_ms(),
                 });
-                Ok((action_id, Some("article_moved".into()), VerificationState::Verified))
+                Ok((
+                    action_id,
+                    Some("article_moved".into()),
+                    VerificationState::Verified,
+                ))
             }
             (FixtureScene::SwitcherPopupOpen { mirrored }, "scroll") => {
                 let explicit_xy = args
@@ -419,8 +507,10 @@ impl Dive4Fixture {
                 .map_err(|e| e.to_string())?;
                 let popup_left = if mirrored { 260 } else { 1420 };
                 let sidebar_left = if mirrored { 1420 } else { 260 };
-                let in_popup = (popup_left..=popup_left + 320).contains(&x) && (180..=564).contains(&y);
-                let in_sidebar = (sidebar_left..=sidebar_left + 260).contains(&x) && (180..=852).contains(&y);
+                let in_popup =
+                    (popup_left..=popup_left + 320).contains(&x) && (180..=564).contains(&y);
+                let in_sidebar =
+                    (sidebar_left..=sidebar_left + 260).contains(&x) && (180..=852).contains(&y);
                 let target_name = if in_popup {
                     "recent_list"
                 } else if in_sidebar {
@@ -442,7 +532,11 @@ impl Dive4Fixture {
                         effect: "rows_changed".into(),
                         monotonic_ms: self.elapsed_ms(),
                     });
-                    return Ok((action_id, Some("rows_changed".into()), VerificationState::Verified));
+                    return Ok((
+                        action_id,
+                        Some("rows_changed".into()),
+                        VerificationState::Verified,
+                    ));
                 }
                 if in_sidebar {
                     self.sidebar_scroll_offset += 3;
@@ -453,8 +547,13 @@ impl Dive4Fixture {
                 let id = args.get("id").and_then(|v| v.as_str());
                 let name = args.get("name").and_then(|v| v.as_str());
                 let matched = snap.find_node(id, name);
-                let is_profile = matched.is_some_and(|n| n.name.to_ascii_lowercase().contains("profile"));
-                let target_name = if is_profile { "profile_link" } else { "wrong_menu_item" };
+                let is_profile =
+                    matched.is_some_and(|n| n.name.to_ascii_lowercase().contains("profile"));
+                let target_name = if is_profile {
+                    "profile_link"
+                } else {
+                    "wrong_menu_item"
+                };
                 self.inputs.push(FixtureInputRecord {
                     action_id,
                     target: target_name.into(),
@@ -470,7 +569,11 @@ impl Dive4Fixture {
                         effect: "profile_visible".into(),
                         monotonic_ms: self.elapsed_ms(),
                     });
-                    return Ok((action_id, Some("profile_visible".into()), VerificationState::Verified));
+                    return Ok((
+                        action_id,
+                        Some("profile_visible".into()),
+                        VerificationState::Verified,
+                    ));
                 }
                 Ok((action_id, None, VerificationState::Uncertain))
             }
@@ -478,7 +581,11 @@ impl Dive4Fixture {
                 let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("");
                 let id = args.get("id").and_then(|v| v.as_str());
                 let is_reply = id.is_some_and(|i| i.ends_with("e3"));
-                let target_name = if is_reply { "reply_editor" } else { "main_editor" };
+                let target_name = if is_reply {
+                    "reply_editor"
+                } else {
+                    "main_editor"
+                };
                 self.inputs.push(FixtureInputRecord {
                     action_id,
                     target: target_name.into(),
@@ -493,7 +600,11 @@ impl Dive4Fixture {
                         effect: "reply_draft_updated".into(),
                         monotonic_ms: self.elapsed_ms(),
                     });
-                    return Ok((action_id, Some("reply_draft_updated".into()), VerificationState::Verified));
+                    return Ok((
+                        action_id,
+                        Some("reply_draft_updated".into()),
+                        VerificationState::Verified,
+                    ));
                 }
                 self.main_comment_draft = text.into();
                 Ok((action_id, None, VerificationState::Uncertain))
@@ -573,7 +684,10 @@ mod tests {
     #[test]
     fn fixture_refuses_non_fixture_hwnd_and_tracks_fresh_generation_ids() {
         let mut fx = Dive4Fixture::new(FixtureScene::VideoTabReady);
-        assert!(fx.apply_input(999, "open_url", &json!({"url": "https://www.youtube.com/"})).is_err());
+        assert!(
+            fx.apply_input(999, "open_url", &json!({"url": "https://www.youtube.com/"}))
+                .is_err()
+        );
 
         let snap1 = fx.snapshot();
         assert!(snap1.nodes[0].id.starts_with("g1e"));
@@ -599,7 +713,12 @@ mod tests {
     fn stop_during_active_attempt_marks_span_explicitly_without_silent_success() {
         use buadive_core::{AttemptOutcome, CorrelationIds, RunTrace, TraceStore};
         let store = TraceStore::new();
-        let run_id = store.start_run(RunTrace::new("Scroll article", "antigravity", "gemini-helium", "low"));
+        let run_id = store.start_run(RunTrace::new(
+            "Scroll article",
+            "antigravity",
+            "gemini-helium",
+            "low",
+        ));
         let a1 = store.start_attempt(
             &run_id,
             CorrelationIds {
@@ -613,9 +732,20 @@ mod tests {
             buadive_core::AttemptSpan::record_earliest(&mut s.native_input_ms, 85);
         });
         // Stop fires while action is still in flight -> closes open attempt explicitly!
-        store.close_open_attempts(&run_id, AttemptOutcome::Cancelled, 110, "stopped mid-action");
+        store.close_open_attempts(
+            &run_id,
+            AttemptOutcome::Cancelled,
+            110,
+            "stopped mid-action",
+        );
         // Late completion after stop MUST NOT overwrite the terminal Cancelled outcome!
-        store.finish_attempt(&run_id, a1, AttemptOutcome::Completed, 260, Some("late finish".into()));
+        store.finish_attempt(
+            &run_id,
+            a1,
+            AttemptOutcome::Completed,
+            260,
+            Some("late finish".into()),
+        );
 
         let run = store.get_run(&run_id).unwrap();
         assert_eq!(run.metrics.attempts.len(), 1);

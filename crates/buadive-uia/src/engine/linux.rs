@@ -5,8 +5,84 @@ use serde_json::json;
 
 static WINDOWS: Worker = Worker::new(SCRIPT, 3);
 
+/// Merged window inventory: accessibility windows from AT-SPI plus EWMH-managed
+/// X11 windows of apps that never register on the accessibility bus (e.g. Firefox).
 pub fn enumerate_visible_windows() -> Vec<WindowInfo> {
-    WINDOWS.call(json!(["windows"])).unwrap_or_default()
+    let mut windows: Vec<WindowInfo> = WINDOWS.call(json!(["windows"])).unwrap_or_default();
+    let x11_windows = super::x11::list_windows();
+    let active = x11_windows
+        .iter()
+        .find(|window| window.info.is_foreground)
+        .map(|window| (window.pid, &window.info));
+    for window in &x11_windows {
+        let exposed_by_atspi = window.pid.is_some_and(|pid| {
+            windows
+                .iter()
+                .any(|existing| (existing.hwnd >> 16) as u32 == pid)
+        });
+        if exposed_by_atspi {
+            continue;
+        }
+        windows.push(window.info.clone());
+    }
+    // `_NET_ACTIVE_WINDOW` is authoritative: AT-SPI active flags can be stale and
+    // more than one AT-SPI window can claim to be active at once.
+    if let Some((pid, active)) = active {
+        let index = match_active_window(&windows, pid, active).unwrap_or_else(|| {
+            windows.push(active.clone());
+            windows.len() - 1
+        });
+        for (position, window) in windows.iter_mut().enumerate() {
+            window.is_foreground = position == index;
+        }
+    }
+    windows
+}
+
+/// Finds the derived window list entry that corresponds to the EWMH active
+/// window, matching an X11 window id directly or its AT-SPI twin by owner,
+/// title, or geometry.
+fn match_active_window(
+    windows: &[WindowInfo],
+    pid: Option<u32>,
+    active: &WindowInfo,
+) -> Option<usize> {
+    if let Some(index) = windows.iter().position(|window| window.hwnd == active.hwnd) {
+        return Some(index);
+    }
+    let pid = pid?;
+    let app_windows = |windows: &[WindowInfo]| -> Vec<usize> {
+        windows
+            .iter()
+            .enumerate()
+            .filter(|(_, window)| (window.hwnd >> 16) as u32 == pid)
+            .map(|(index, _)| index)
+            .collect()
+    };
+    let candidates = app_windows(windows);
+    let title = active.title.trim().to_ascii_lowercase();
+    if !title.is_empty() {
+        if let Some(&index) = candidates.iter().find(|&&index| {
+            let other = windows[index].title.trim().to_ascii_lowercase();
+            !other.is_empty()
+                && (other == title || other.contains(&title) || title.contains(&other))
+        }) {
+            return Some(index);
+        }
+    }
+    if let Some(&index) = candidates.iter().find(|&&index| {
+        let (candidate, reference) = (windows[index].rect, active.rect);
+        (candidate.left - reference.left).abs() <= 4
+            && (candidate.top - reference.top).abs() <= 4
+            && (candidate.right - reference.right).abs() <= 4
+            && (candidate.bottom - reference.bottom).abs() <= 4
+    }) {
+        return Some(index);
+    }
+    match candidates.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
 }
 pub fn foreground_window() -> Option<WindowInfo> {
     enumerate_visible_windows()
@@ -26,7 +102,17 @@ pub fn window_at(x: i32, y: i32) -> Option<(isize, i32)> {
         .map(|w| (w.hwnd, (w.hwnd >> 16) as i32))
 }
 pub fn manage_window(hwnd: isize, action: &str) -> Result<Option<String>> {
-    WINDOWS.call(json!(["manage", hwnd, action]))
+    match WINDOWS.call(json!(["manage", hwnd, action])) {
+        Ok(keys) => Ok(keys),
+        Err(atspi_error) => {
+            // AT-SPI windows need `wmctrl` on X11, and EWMH-only windows are not
+            // in the accessibility tree at all. Drive them directly instead.
+            let title = window_info(hwnd).map(|window| window.title);
+            super::x11::manage_window(hwnd, title.as_deref(), action)
+                .map_err(|x11_error| anyhow!("{atspi_error}; X11 fallback: {x11_error:#}"))?;
+            Ok(None)
+        }
+    }
 }
 
 // Each engine owns its element cache. Watchers use scratch snapshots.
@@ -37,11 +123,20 @@ impl Backend {
     }
     pub fn snapshot(&self, hwnd: Option<isize>, limit: usize, observe: bool) -> Result<UiSnapshot> {
         let start = std::time::Instant::now();
-        let (open_windows, mut nodes): (Vec<WindowInfo>, Vec<UiNode>) =
-            self.0.call(json!(["snapshot", hwnd, limit, observe]))?;
+        let open_windows = enumerate_visible_windows();
+        let target = hwnd.or_else(|| {
+            open_windows
+                .iter()
+                .find(|w| w.is_foreground)
+                .map(|w| w.hwnd)
+        });
+        // The AT-SPI worker only knows accessible windows; EWMH-only handles come
+        // back with no nodes while their window info still comes from the merge.
+        let (_, mut nodes): (Vec<WindowInfo>, Vec<UiNode>) =
+            self.0.call(json!(["snapshot", target, limit, observe]))?;
         let window = open_windows
             .iter()
-            .find(|w| hwnd.map_or(w.is_foreground, |h| w.hwnd == h))
+            .find(|w| target.map_or(w.is_foreground, |h| w.hwnd == h))
             .cloned()
             .unwrap_or_default();
         if window.hwnd == 0 || is_self_window(&window) {

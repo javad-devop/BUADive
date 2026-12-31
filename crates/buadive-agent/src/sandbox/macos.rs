@@ -1,7 +1,7 @@
 use super::SandboxState;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use objc2::rc::Retained;
-use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSBackingStoreType, NSButton, NSControl,
     NSTextField, NSView, NSWindow, NSWindowStyleMask,
@@ -55,7 +55,8 @@ fn persist(st: &SandboxState, file: &Path) {
 
 /// Entry point invoked by `buadive sandbox-window --state-file <path>`.
 pub fn run_sandbox_window_process(state_file: &Path) -> Result<()> {
-    let mtm = MainThreadMarker::new().ok_or_else(|| anyhow!("sandbox window needs the main thread"))?;
+    let mtm =
+        MainThreadMarker::new().ok_or_else(|| anyhow!("sandbox window needs the main thread"))?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
@@ -72,7 +73,10 @@ pub fn run_sandbox_window_process(state_file: &Path) -> Result<()> {
     unsafe { window.setReleasedWhenClosed(false) };
     window.setTitle(&NSString::from_str("BUADive Sandbox Target"));
 
-    let mut state = SandboxState { hwnd: window.windowNumber(), ..Default::default() };
+    let mut state = SandboxState {
+        hwnd: window.windowNumber(),
+        ..Default::default()
+    };
     state.status_label = state.describe();
     let query = NSTextField::textFieldWithString(&NSString::from_str(""), mtm);
     let status = NSTextField::labelWithString(&NSString::from_str(&state.status_label), mtm);
@@ -87,15 +91,32 @@ pub fn run_sandbox_window_process(state_file: &Path) -> Result<()> {
     let title = NSString::from_str;
     let (submit, turbo, counter) = unsafe {
         (
-            NSButton::buttonWithTitle_target_action(&title("Submit Query"), Some(&target), Some(sel!(pressed:)), mtm),
-            NSButton::checkboxWithTitle_target_action(&title("Enable Turbo"), Some(&target), Some(sel!(pressed:)), mtm),
-            NSButton::buttonWithTitle_target_action(&title("Increment Counter"), Some(&target), Some(sel!(pressed:)), mtm),
+            NSButton::buttonWithTitle_target_action(
+                &title("Submit Query"),
+                Some(&target),
+                Some(sel!(pressed:)),
+                mtm,
+            ),
+            NSButton::checkboxWithTitle_target_action(
+                &title("Enable Turbo"),
+                Some(&target),
+                Some(sel!(pressed:)),
+                mtm,
+            ),
+            NSButton::buttonWithTitle_target_action(
+                &title("Increment Counter"),
+                Some(&target),
+                Some(sel!(pressed:)),
+                mtm,
+            ),
         )
     };
     submit.setTag(SUBMIT);
     turbo.setTag(TURBO);
     counter.setTag(COUNTER);
-    let content = window.contentView().ok_or_else(|| anyhow!("sandbox window has no content view"))?;
+    let content = window
+        .contentView()
+        .ok_or_else(|| anyhow!("sandbox window has no content view"))?;
     let views: [(&NSView, NSRect); 5] = [
         (&query, rect(20.0, 170.0, 280.0, 26.0)),
         (&submit, rect(308.0, 166.0, 132.0, 32.0)),

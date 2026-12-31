@@ -94,7 +94,10 @@ impl TargetBinding {
         if let Some(live_title) = current_title {
             if !self.window_title.trim().is_empty()
                 && !live_title.trim().is_empty()
-                && !self.window_title.trim().eq_ignore_ascii_case(live_title.trim())
+                && !self
+                    .window_title
+                    .trim()
+                    .eq_ignore_ascii_case(live_title.trim())
             {
                 return false;
             }
@@ -102,7 +105,10 @@ impl TargetBinding {
         if !self.entity_identity.is_empty() {
             match current_entity {
                 Some(live) if !live.trim().is_empty() => {
-                    if !live.trim().eq_ignore_ascii_case(self.entity_identity.trim()) {
+                    if !live
+                        .trim()
+                        .eq_ignore_ascii_case(self.entity_identity.trim())
+                    {
                         return false;
                     }
                 }
@@ -170,11 +176,24 @@ impl VerifiedScrollTarget {
         (self.point_x, self.point_y)
     }
 
-    pub fn matches_context(&self, hwnd: isize, doc_url: Option<&str>, now_ms: u64, ttl_ms: u64) -> bool {
-        if self.hwnd != hwnd || now_ms < self.verified_at_ms || now_ms - self.verified_at_ms > ttl_ms {
+    pub fn matches_context(
+        &self,
+        hwnd: isize,
+        doc_url: Option<&str>,
+        now_ms: u64,
+        ttl_ms: u64,
+    ) -> bool {
+        if self.hwnd != hwnd
+            || now_ms < self.verified_at_ms
+            || now_ms - self.verified_at_ms > ttl_ms
+        {
             return false;
         }
-        if let Some(bound) = self.document_url.as_deref().filter(|u| !u.trim().is_empty()) {
+        if let Some(bound) = self
+            .document_url
+            .as_deref()
+            .filter(|u| !u.trim().is_empty())
+        {
             return doc_url == Some(bound);
         }
         true
@@ -349,7 +368,12 @@ impl TaskRecord {
         // Append explicit dependency clauses ("And then open WhatsApp...")
         if ev.signal == SteerSignal::AppendDependency {
             let dep = strip_dependency_lead(trimmed);
-            if !dep.is_empty() && !self.dependencies.iter().any(|d| d.eq_ignore_ascii_case(dep)) {
+            if !dep.is_empty()
+                && !self
+                    .dependencies
+                    .iter()
+                    .any(|d| d.eq_ignore_ascii_case(dep))
+            {
                 self.dependencies.push(dep.to_string());
             }
         }
@@ -377,12 +401,28 @@ impl TaskRecord {
         let low = body.trim_end_matches(['.', '!', '?']).to_ascii_lowercase();
         if matches!(
             low.as_str(),
-            "stop" | "cancel" | "wait" | "pause" | "pause it" | "wait, pause it" | "what's left" | "whats left" | "scratch that" | "never mind"
+            "stop"
+                | "cancel"
+                | "wait"
+                | "pause"
+                | "pause it"
+                | "wait, pause it"
+                | "what's left"
+                | "whats left"
+                | "scratch that"
+                | "never mind"
         ) || buadive_core::indonesian::command(body).is_some()
+            || buadive_core::bengali::is_control(body)
+            || buadive_core::romanian::is_control(body)
+            || buadive_core::french::is_control(body)
+            || buadive_core::chinese::is_control(body)
         {
             return false;
         }
-        let exact = body.trim_matches(['"', '\'', '“', '”', '‘', '’']).trim().to_string();
+        let exact = body
+            .trim_matches(['"', '\'', '“', '”', '‘', '’'])
+            .trim()
+            .to_string();
         slot.text = Some(exact.clone());
         slot.awaiting_body = false;
         self.unresolved_steps
@@ -400,7 +440,14 @@ impl TaskRecord {
         window_title: impl Into<String>,
         entity_identity: impl Into<String>,
     ) {
-        self.bind_target_context(hwnd, process_name, window_title, entity_identity, None, None);
+        self.bind_target_context(
+            hwnd,
+            process_name,
+            window_title,
+            entity_identity,
+            None,
+            None,
+        );
     }
 
     /// Binds full D4.2/D4.3 target context including document URL and specific editor identity.
@@ -441,12 +488,18 @@ impl TaskRecord {
         current_editor: Option<&str>,
     ) -> bool {
         if let Some(ref scroll) = self.verified_scroll {
-            let hwnd_mismatch = scroll.hwnd != 0 && current_hwnd != 0 && scroll.hwnd != current_hwnd;
-            let url_mismatch = scroll
-                .document_url
-                .as_deref()
-                .zip(current_url)
-                .is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty() && !a.trim().eq_ignore_ascii_case(b.trim()));
+            let hwnd_mismatch =
+                scroll.hwnd != 0 && current_hwnd != 0 && scroll.hwnd != current_hwnd;
+            let url_mismatch =
+                scroll
+                    .document_url
+                    .as_deref()
+                    .zip(current_url)
+                    .is_some_and(|(a, b)| {
+                        !a.trim().is_empty()
+                            && !b.trim().is_empty()
+                            && !a.trim().eq_ignore_ascii_case(b.trim())
+                    });
             if hwnd_mismatch || url_mismatch {
                 self.verified_scroll = None;
             }
@@ -457,7 +510,11 @@ impl TaskRecord {
                 .document_url
                 .as_deref()
                 .zip(current_url)
-                .is_some_and(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty() && !a.trim().eq_ignore_ascii_case(b.trim()));
+                .is_some_and(|(a, b)| {
+                    !a.trim().is_empty()
+                        && !b.trim().is_empty()
+                        && !a.trim().eq_ignore_ascii_case(b.trim())
+                });
             if hwnd_mismatch || url_mismatch {
                 ed.valid = false;
             }
@@ -574,15 +631,22 @@ impl TaskRecord {
     pub fn complete_scoped_intent(&mut self, intent: &str, target: &str, occurrence: u64) {
         let intent_n = intent.trim().to_ascii_lowercase();
         let target_n = target.trim().to_ascii_lowercase();
-        if let Some(entry) = self.intent_ledger.iter_mut().rev().find(|e| {
-            e.intent == intent_n && e.target == target_n && e.occurrence == occurrence
-        }) {
+        if let Some(entry) =
+            self.intent_ledger.iter_mut().rev().find(|e| {
+                e.intent == intent_n && e.target == target_n && e.occurrence == occurrence
+            })
+        {
             entry.completed = true;
         }
     }
 
     /// Sets or updates a draft message/comment explicitly (always draft-only until authorized!).
-    pub fn set_draft(&mut self, kind: DraftKind, text: impl Into<String>, composer_id: Option<String>) {
+    pub fn set_draft(
+        &mut self,
+        kind: DraftKind,
+        text: impl Into<String>,
+        composer_id: Option<String>,
+    ) {
         let target_identity = self
             .bound_target
             .as_ref()
@@ -664,7 +728,13 @@ impl TaskRecord {
         *self = Self::from_utterance(next_ev);
     }
 
-    pub fn record_effect(&mut self, step: usize, tool: impl Into<String>, summary: impl Into<String>, state: VerificationState) {
+    pub fn record_effect(
+        &mut self,
+        step: usize,
+        tool: impl Into<String>,
+        summary: impl Into<String>,
+        state: VerificationState,
+    ) {
         self.completed_effects.push(CommittedEffect {
             step,
             tool: tool.into(),
@@ -677,7 +747,14 @@ impl TaskRecord {
         }
     }
 
-    pub fn record_canvas_drag(&mut self, kind: impl Into<String>, x0: i32, y0: i32, x1: i32, y1: i32) {
+    pub fn record_canvas_drag(
+        &mut self,
+        kind: impl Into<String>,
+        x0: i32,
+        y0: i32,
+        x1: i32,
+        y1: i32,
+    ) {
         let left = x0.min(x1);
         let right = x0.max(x1);
         let top = y0.min(y1);
@@ -712,7 +789,12 @@ impl TaskRecord {
                 return;
             }
         }
-        if let Some(shape) = self.canvas_shapes.iter_mut().rev().find(|s| s.label.is_none()) {
+        if let Some(shape) = self
+            .canvas_shapes
+            .iter_mut()
+            .rev()
+            .find(|s| s.label.is_none())
+        {
             shape.label = Some(clean.chars().take(36).collect());
         }
     }
@@ -862,7 +944,17 @@ impl TaskRecord {
         if low.contains("most popular") || low.contains("top video") {
             push_unique("Select Videos -> Popular (never substitute latest upload)");
         }
-        if low.contains("don't send") || low.contains("dont send") || low.contains("do not send") || low.contains("draft only") {
+        if crate::agenda::hold_enter(&low) {
+            push_unique(
+                "Draft only. Do not press Enter or submit. Editor directions are not text to type.",
+            );
+            hold = true;
+        }
+        if low.contains("don't send")
+            || low.contains("dont send")
+            || low.contains("do not send")
+            || low.contains("draft only")
+        {
             push_unique("Draft only — do not send or post yet");
             hold = true;
         }
@@ -1009,10 +1101,14 @@ mod tests {
 
     #[test]
     fn youtube_comment_pause_fills_draft_verbatim_without_creating_duplicate_task() {
-        let u1 = SteerEvent::voice_partial("Open YouTube and find Niko", "Open YouTube and find Niko", 5)
-            .in_session(1)
-            .in_utterance(1)
-            .with_revision(1);
+        let u1 = SteerEvent::voice_partial(
+            "Open YouTube and find Niko",
+            "Open YouTube and find Niko",
+            5,
+        )
+        .in_session(1)
+        .in_utterance(1)
+        .with_revision(1);
         let mut rec = TaskRecord::from_utterance(&u1);
 
         // Revision 2 of the SAME utterance updates in place (still 1 utterance, never duplicated!)
@@ -1026,22 +1122,42 @@ mod tests {
         rec.ingest_utterance(&u1_rev2);
         assert_eq!(rec.source_utterances.len(), 1);
         assert!(rec.constraints.iter().any(|c| c.contains("Popular")));
-        assert!(rec.draft.as_ref().is_some_and(|d| d.awaiting_body && d.kind == DraftKind::Comment));
+        assert!(
+            rec.draft
+                .as_ref()
+                .is_some_and(|d| d.awaiting_body && d.kind == DraftKind::Comment)
+        );
 
         // Bind selected video & pause, then user says "Good video." -> fills exact draft slot!
-        rec.bind_target(10, "Dia.exe", "Niko Omilana - YouTube", "Niko Omilana: Most Popular Video");
+        rec.bind_target(
+            10,
+            "Dia.exe",
+            "Niko Omilana - YouTube",
+            "Niko Omilana: Most Popular Video",
+        );
         // A cancel phrase must never become the comment text.
         for text in ["Scratch that.", "Batalkan.", "Gak jadi deh"] {
-            assert!(!rec.try_fill_pending_draft(&SteerEvent::voice_final(text, 1)), "{text}");
+            assert!(
+                !rec.try_fill_pending_draft(&SteerEvent::voice_final(text, 1)),
+                "{text}"
+            );
         }
-        let u2 = SteerEvent::voice_final("Good video.", 2).in_session(1).in_utterance(2);
+        let u2 = SteerEvent::voice_final("Good video.", 2)
+            .in_session(1)
+            .in_utterance(2);
         assert!(rec.try_fill_pending_draft(&u2));
-        assert_eq!(rec.draft.as_ref().unwrap().text.as_deref(), Some("Good video."));
+        assert_eq!(
+            rec.draft.as_ref().unwrap().text.as_deref(),
+            Some("Good video.")
+        );
         assert!(!rec.draft.as_ref().unwrap().authorized_to_send);
 
         // User says "Wait, pause it." -> holds draft unsent; "What's left?" reports status clearly!
         rec.hold_outgoing_draft();
-        rec.record_verification(VerificationState::Verified, "Popular tab selected on Niko Omilana");
+        rec.record_verification(
+            VerificationState::Verified,
+            "Popular tab selected on Niko Omilana",
+        );
         let report = rec.status_report();
         assert!(report.contains("Niko Omilana"));
         assert!(report.contains("Good video."));
@@ -1055,7 +1171,10 @@ mod tests {
             .in_utterance(1);
         let mut rec = TaskRecord::from_utterance(&ev);
         rec.bind_target(50, "Dia.exe", "WhatsApp", "Ahmed");
-        assert_eq!(rec.draft.as_ref().unwrap().text.as_deref(), Some("Who is this?"));
+        assert_eq!(
+            rec.draft.as_ref().unwrap().text.as_deref(),
+            Some("Who is this?")
+        );
         assert!(!rec.draft.as_ref().unwrap().authorized_to_send);
 
         // Switching chats before "Send." invalidates target binding and refuses to send!
@@ -1075,7 +1194,9 @@ mod tests {
         );
 
         // New unrelated task NEVER inherits Ahmed or send authorization!
-        let unrelated = SteerEvent::voice_final("Open Calculator", 2).in_session(2).in_utterance(2);
+        let unrelated = SteerEvent::voice_final("Open Calculator", 2)
+            .in_session(2)
+            .in_utterance(2);
         rec.reset_for_unrelated_task(&unrelated);
         assert!(rec.bound_target.is_none());
         assert!(rec.draft.is_none());

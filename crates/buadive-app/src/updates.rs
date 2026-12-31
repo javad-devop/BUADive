@@ -9,10 +9,10 @@
 //!   fail closed if missing or invalid.
 
 use crate::package::{self, ASSET};
-use anyhow::{anyhow, ensure, Context, Result};
+use anyhow::{Context, Result, anyhow, ensure};
 use base64::Engine;
 use ring::rand::SystemRandom;
-use ring::signature::{Ed25519KeyPair, KeyPair, UnparsedPublicKey, ED25519};
+use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -236,7 +236,9 @@ fn candidate(rel: Release, require_signature: bool) -> Result<Option<Candidate>>
             .assets
             .iter()
             .find(|a| a.name == SIG_ASSET)
-            .with_context(|| format!("Release is missing detached Ed25519 signature ({SIG_ASSET})"))?;
+            .with_context(|| {
+                format!("Release is missing detached Ed25519 signature ({SIG_ASSET})")
+            })?;
         ensure!(
             (1..=SIG_LIMIT).contains(&sig_asset.size),
             "Unexpected signature size"
@@ -296,7 +298,9 @@ pub fn cleanup_stale() {
 }
 
 fn cleanup_stale_in(updates_dir: &Path, keep_file: Option<&Path>) {
-    let Ok(entries) = std::fs::read_dir(updates_dir) else { return };
+    let Ok(entries) = std::fs::read_dir(updates_dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if keep_file.is_some_and(|k| k == path) {
@@ -310,10 +314,14 @@ fn cleanup_stale_in(updates_dir: &Path, keep_file: Option<&Path>) {
 
 #[cfg(windows)]
 fn cleanup_previous_exes(install_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(install_dir) else { return };
+    let Ok(entries) = std::fs::read_dir(install_dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
         let lower = name.to_ascii_lowercase();
         let stale_backup = lower == "buadive.previous.exe"
             || (lower.starts_with("buadive.previous.") && lower.ends_with(".exe"))
@@ -346,11 +354,14 @@ pub async fn check() -> Result<String> {
     if response.status() == 404 {
         return Ok("No public release yet".into());
     }
-    let Some(next) = candidate(response.error_for_status()?.json().await?, pubkey.is_some())? else {
+    let Some(next) = candidate(response.error_for_status()?.json().await?, pubkey.is_some())?
+    else {
         return Ok("Up to date".into());
     };
     // 1. When an off-GitHub signing key is pinned, verify the detached Ed25519 signature BEFORE downloading!
-    let verified_sig = if let (Some(pubkey), Some(sig_url)) = (pubkey.as_ref(), next.sig_url.as_deref()) {
+    let verified_sig = if let (Some(pubkey), Some(sig_url)) =
+        (pubkey.as_ref(), next.sig_url.as_deref())
+    {
         let sig_bytes_raw = client
             .get(sig_url)
             .timeout(Duration::from_secs(15))
@@ -363,9 +374,17 @@ pub async fn check() -> Result<String> {
             sig_bytes_raw.len() as u64 == next.sig_size && sig_bytes_raw.len() as u64 <= SIG_LIMIT,
             "Unexpected signature file size"
         );
-        let sig_text = std::str::from_utf8(&sig_bytes_raw).context("Signature file is not UTF-8")?;
+        let sig_text =
+            std::str::from_utf8(&sig_bytes_raw).context("Signature file is not UTF-8")?;
         let signature = parse_signature_bytes(sig_text)?;
-        verify_release_signature(pubkey, &next.tag_name, ASSET, next.size, &next.hash, &signature)?;
+        verify_release_signature(
+            pubkey,
+            &next.tag_name,
+            ASSET,
+            next.size,
+            &next.hash,
+            &signature,
+        )?;
         Some(signature)
     } else {
         None
@@ -394,7 +413,14 @@ pub async fn check() -> Result<String> {
             "Update hash verification failed"
         );
         if let (Some(pubkey), Some(signature)) = (pubkey.as_ref(), verified_sig.as_ref()) {
-            verify_release_signature(pubkey, &next.tag_name, ASSET, size, &computed_hash, signature)?;
+            verify_release_signature(
+                pubkey,
+                &next.tag_name,
+                ASSET,
+                size,
+                &computed_hash,
+                signature,
+            )?;
         }
         Ok::<(), anyhow::Error>(())
     }
@@ -437,7 +463,13 @@ fn install(next: Pending, restart: bool) -> Result<()> {
         Err(_) => Ok(()),
         Ok(target) => verify_file(&next.file, &next.hash)
             .and_then(|_| package::replace_bundle(&target, &next.file))
-            .and_then(|_| if restart { package::launch(&target) } else { Ok(()) }),
+            .and_then(|_| {
+                if restart {
+                    package::launch(&target)
+                } else {
+                    Ok(())
+                }
+            }),
     };
     let _ = std::fs::remove_file(next.file);
     result
@@ -480,12 +512,7 @@ fn install(next: Pending, restart: bool) -> Result<()> {
 }
 
 #[cfg(windows)]
-fn replace_image(
-    target: &Path,
-    staged: &Path,
-    hash: &str,
-    restart: bool,
-) -> Result<()> {
+fn replace_image(target: &Path, staged: &Path, hash: &str, restart: bool) -> Result<()> {
     verify_file(staged, hash)?;
     // Rename our own image on exit. Never overwrite another running application.
     let backup = target.with_extension(format!("previous.{}.exe", std::process::id()));
@@ -547,7 +574,12 @@ mod tests {
         assert!(candidate(release(env!("CARGO_PKG_VERSION")), true)?.is_none());
         let ok = candidate(release("v99.0.0"), true)?.unwrap();
         assert!(ok.url.ends_with(&format!("/v99.0.0/{ASSET}")));
-        assert!(ok.sig_url.as_deref().unwrap().ends_with(&format!("/v99.0.0/{SIG_ASSET}")));
+        assert!(
+            ok.sig_url
+                .as_deref()
+                .unwrap()
+                .ends_with(&format!("/v99.0.0/{SIG_ASSET}"))
+        );
 
         let mut no_digest = release("v99.0.0");
         no_digest.assets[0].digest = None;
@@ -593,7 +625,9 @@ mod tests {
         // 3. Version rollback / tag relabeling fails!
         assert!(verify_release_signature(&pubkey, "v3.0.1", ASSET, size, &sha_hex, &sig).is_err());
         // 4. Signature verified against wrong public key fails!
-        assert!(verify_release_signature(&other_pubkey, "v3.0.0", ASSET, size, &sha_hex, &sig).is_err());
+        assert!(
+            verify_release_signature(&other_pubkey, "v3.0.0", ASSET, size, &sha_hex, &sig).is_err()
+        );
 
         std::fs::remove_dir_all(dir)?;
         Ok(())

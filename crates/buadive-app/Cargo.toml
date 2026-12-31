@@ -2,6 +2,7 @@
 name = "buadive-app"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [[bin]]
 name = "buadive"
@@ -43,6 +44,7 @@ windows.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2.workspace = true
 objc2-app-kit.workspace = true
+objc2-avf-audio = { version = "0.3.2", default-features = false, features = ["AVSpeechSynthesis", "std"] }
 objc2-core-foundation.workspace = true
 objc2-foundation.workspace = true
 

@@ -33,7 +33,9 @@ impl WindowBinding {
         }
         if !self.process_name.is_empty()
             && !current.process_name.is_empty()
-            && !self.process_name.eq_ignore_ascii_case(&current.process_name)
+            && !self
+                .process_name
+                .eq_ignore_ascii_case(&current.process_name)
         {
             return false;
         }
@@ -65,29 +67,14 @@ pub struct DispatchCheck<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateVerdict {
     Allow,
-    RejectStaleGeneration {
-        expected: u64,
-        got: u64,
-    },
-    RejectStaleIntentGeneration {
-        expected: u64,
-        got: u64,
-    },
+    RejectStaleGeneration { expected: u64, got: u64 },
+    RejectStaleIntentGeneration { expected: u64, got: u64 },
     RejectDuplicate(ActionKey),
     HoldReadinessUnknown,
-    HoldNavigationBarrier {
-        reason: String,
-    },
-    RejectWindowChanged {
-        expected: String,
-        actual: String,
-    },
-    HoldAuthorizationRequired {
-        reason: String,
-    },
-    HoldUncertainDelivery {
-        reason: String,
-    },
+    HoldNavigationBarrier { reason: String },
+    RejectWindowChanged { expected: String, actual: String },
+    HoldAuthorizationRequired { reason: String },
+    HoldUncertainDelivery { reason: String },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -295,7 +282,13 @@ mod tests {
             current_window: None,
             consequential_authorized: false,
         });
-        assert!(matches!(v_stale, GateVerdict::RejectStaleGeneration { expected: 3, got: 2 }));
+        assert!(matches!(
+            v_stale,
+            GateVerdict::RejectStaleGeneration {
+                expected: 3,
+                got: 2
+            }
+        ));
 
         // 3. Valid navigation commits and raises navigation barrier
         let v_ok = gate.check_and_commit(&DispatchCheck {
@@ -407,7 +400,10 @@ mod tests {
             current_window: Some(&bound),
             consequential_authorized: false,
         });
-        assert!(matches!(v_unauth, GateVerdict::HoldAuthorizationRequired { .. }));
+        assert!(matches!(
+            v_unauth,
+            GateVerdict::HoldAuthorizationRequired { .. }
+        ));
 
         let v_send = gate.check_and_commit(&DispatchCheck {
             key: key3,

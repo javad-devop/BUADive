@@ -93,7 +93,11 @@ impl ThoughtSpeculator {
                 }
                 if j > i + 1 && (j == bytes.len() || !bytes[j].is_ascii_alphanumeric()) {
                     let cand = &self.buf[i..j];
-                    if snap.nodes.iter().any(|n| n.id == cand && n.is_interactive() && !n.is_protected) {
+                    if snap
+                        .nodes
+                        .iter()
+                        .any(|n| n.id == cand && n.is_interactive() && !n.is_protected)
+                    {
                         best_id = Some(cand);
                     }
                 }
@@ -135,7 +139,9 @@ impl ThoughtSpeculator {
             let matches: Vec<_> = snap
                 .nodes
                 .iter()
-                .filter(|n| n.is_interactive() && !n.is_protected && n.name.eq_ignore_ascii_case(label))
+                .filter(|n| {
+                    n.is_interactive() && !n.is_protected && n.name.eq_ignore_ascii_case(label)
+                })
                 .collect();
             if matches.len() == 1 {
                 let node = matches[0];
@@ -153,7 +159,10 @@ impl ThoughtSpeculator {
         None
     }
 
-    fn scan_committed_reversible_nav(&mut self, snap: Option<&UiSnapshot>) -> Option<SpeculativeHint> {
+    fn scan_committed_reversible_nav(
+        &mut self,
+        snap: Option<&UiSnapshot>,
+    ) -> Option<SpeculativeHint> {
         // Only inspect complete sentences ending in '\n', '!', or '.' followed by whitespace/EOF
         // (never split inside URLs like `https://www.youtube.com/results?search_query=rust`!).
         let tail = &self.buf[self.scanned_nav_pos..];
@@ -186,9 +195,17 @@ impl ThoughtSpeculator {
             }
             // Must express clear first-person commitment to open/navigate/switch
             let committed = [
-                "i will open ", "i'll open ", "let's open ", "opening ",
-                "i will switch to ", "i'll switch to ", "let's switch to ", "switching to ",
-                "i will navigate to ", "i'll navigate to ", "navigating to ",
+                "i will open ",
+                "i'll open ",
+                "let's open ",
+                "opening ",
+                "i will switch to ",
+                "i'll switch to ",
+                "let's switch to ",
+                "switching to ",
+                "i will navigate to ",
+                "i'll navigate to ",
+                "navigating to ",
             ]
             .iter()
             .any(|p| low.contains(p));
@@ -200,7 +217,9 @@ impl ThoughtSpeculator {
             if let Some(pos) = low.find("https://") {
                 let raw_url = &sentence[pos..];
                 let url = raw_url
-                    .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '`' | ','))
+                    .split(|c: char| {
+                        c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '`' | ',')
+                    })
                     .next()
                     .unwrap_or("")
                     .trim_end_matches(['.', '!', ';']);
@@ -223,7 +242,11 @@ impl ThoughtSpeculator {
                         continue;
                     }
                     let t_low = tab.title.to_ascii_lowercase();
-                    let short = t_low.split(['-', '—', '|', '·']).next().unwrap_or("").trim();
+                    let short = t_low
+                        .split(['-', '—', '|', '·'])
+                        .next()
+                        .unwrap_or("")
+                        .trim();
                     if short.len() >= 4 && low.contains(short) {
                         self.scanned_nav_pos += consumed;
                         return Some(SpeculativeHint::ReversibleNav {
@@ -246,10 +269,12 @@ impl ThoughtSpeculator {
 /// `harness.rs` never double-runs an action already executed from a thought commitment.
 pub fn reversible_nav_dedup_key(tool: &str, args: &serde_json::Value) -> Option<String> {
     match tool {
-        "open_url" => args
-            .get("url")
-            .and_then(|v| v.as_str())
-            .map(|u| format!("open_url:{}", u.trim().trim_end_matches('/').to_ascii_lowercase())),
+        "open_url" => args.get("url").and_then(|v| v.as_str()).map(|u| {
+            format!(
+                "open_url:{}",
+                u.trim().trim_end_matches('/').to_ascii_lowercase()
+            )
+        }),
         "switch_tab" => args
             .get("target")
             .and_then(|v| v.as_str())
@@ -276,9 +301,30 @@ fn is_hedged_or_risky(low: &str) -> bool {
         return true;
     }
     const HEDGE: &[&str] = &[
-        "maybe", "might", "could", "perhaps", "possibly", "instead", "actually",
-        "wait", "not ", "don't", "do not", "shouldn't", "never", "whether",
-        " or ", "either", "unless", "if ", "delete", "remove", "send", "pay", "buy", "submit",
+        "maybe",
+        "might",
+        "could",
+        "perhaps",
+        "possibly",
+        "instead",
+        "actually",
+        "wait",
+        "not ",
+        "don't",
+        "do not",
+        "shouldn't",
+        "never",
+        "whether",
+        " or ",
+        "either",
+        "unless",
+        "if ",
+        "delete",
+        "remove",
+        "send",
+        "pay",
+        "buy",
+        "submit",
     ];
     HEDGE.iter().any(|w| low.contains(w))
 }
@@ -291,15 +337,28 @@ mod tests {
     fn sample_snap() -> UiSnapshot {
         UiSnapshot {
             browser_tabs: vec![
-                BrowserTab { title: "GitHub - BUADive".into(), is_selected: true, ..Default::default() },
-                BrowserTab { title: "YouTube — Watch".into(), is_selected: false, ..Default::default() },
+                BrowserTab {
+                    title: "GitHub - BUADive".into(),
+                    is_selected: true,
+                    ..Default::default()
+                },
+                BrowserTab {
+                    title: "YouTube — Watch".into(),
+                    is_selected: false,
+                    ..Default::default()
+                },
             ],
             nodes: vec![
                 UiNode {
                     id: "e7".into(),
                     role: "btn".into(),
                     name: "Submit Query".into(),
-                    rect: Rect { left: 300, top: 100, right: 420, bottom: 140 },
+                    rect: Rect {
+                        left: 300,
+                        top: 100,
+                        right: 420,
+                        bottom: 140,
+                    },
                     actions: vec![UiAction::Invoke],
                     is_enabled: true,
                     ..Default::default()
@@ -308,7 +367,12 @@ mod tests {
                     id: "e9".into(),
                     role: "edit".into(),
                     name: "Password".into(),
-                    rect: Rect { left: 300, top: 200, right: 420, bottom: 240 },
+                    rect: Rect {
+                        left: 300,
+                        top: 200,
+                        right: 420,
+                        bottom: 240,
+                    },
                     is_protected: true,
                     is_enabled: true,
                     ..Default::default()
@@ -323,7 +387,10 @@ mod tests {
         let snap = sample_snap();
         let mut spec = ThoughtSpeculator::new(false);
         // Protected e9 must NEVER pre-glide
-        assert!(spec.push_thought("Looking at e9 first. ", Some(&snap)).is_empty());
+        assert!(
+            spec.push_thought("Looking at e9 first. ", Some(&snap))
+                .is_empty()
+        );
         // Interactive e7 triggers one PreGlide with exact center (360, 120)
         let hints = spec.push_thought("Then I should click e7.", Some(&snap));
         assert_eq!(
@@ -345,18 +412,33 @@ mod tests {
         let mut spec = ThoughtSpeculator::new(true);
 
         // Hedged / questioning / uncertain thoughts MUST NOT dispatch
-        assert!(spec.push_thought("Maybe I could open https://youtube.com or https://reddit.com? ", Some(&snap)).is_empty());
-        assert!(spec.push_thought("I shouldn't open https://x.com instead.\n", Some(&snap)).is_empty());
+        assert!(
+            spec.push_thought(
+                "Maybe I could open https://youtube.com or https://reddit.com? ",
+                Some(&snap)
+            )
+            .is_empty()
+        );
+        assert!(
+            spec.push_thought("I shouldn't open https://x.com instead.\n", Some(&snap))
+                .is_empty()
+        );
 
         // Clear committed sentence dispatches open_url once
-        let hints = spec.push_thought("I will open https://www.youtube.com/results?search_query=rust.\n", Some(&snap));
+        let hints = spec.push_thought(
+            "I will open https://www.youtube.com/results?search_query=rust.\n",
+            Some(&snap),
+        );
         assert!(matches!(
             hints.as_slice(),
             [SpeculativeHint::ReversibleNav { step, .. }]
             if step.tool == "open_url" && step.args["url"] == "https://www.youtube.com/results?search_query=rust"
         ));
         // Second committed sentence in same turn never double-dispatches
-        assert!(spec.push_thought("Switching to youtube.\n", Some(&snap)).is_empty());
+        assert!(
+            spec.push_thought("Switching to youtube.\n", Some(&snap))
+                .is_empty()
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Offline acceptance check for DIVE4.md. Measures warm, scripted, local-only tasks.
 //! The fixture supplies the timestamps and observes actions independently of Dive.
 //! V3 ToolCall timestamps or a success summary cannot substitute for these measurements.
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use std::{collections::BTreeMap, io::BufRead, path::PathBuf};
 
@@ -118,7 +118,7 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
 
     // These generated values exercise the checker only. They are never benchmark results.
     fn samples() -> Vec<Value> {

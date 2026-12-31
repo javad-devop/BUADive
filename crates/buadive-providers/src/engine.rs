@@ -1,17 +1,17 @@
 use crate::acp::WarmAcpClient;
 use crate::byok::WarmByokClient;
 use crate::claude_stream::WarmClaudeClient;
-use crate::cli_runners::{run_cli_turn_with_opts, CliTurnOptions};
+use crate::cli_runners::{CliTurnOptions, run_cli_turn_with_opts};
 use crate::codex_app::WarmCodexClient;
 use crate::readiness::{ReadinessCache, ReadinessKey};
 use crate::types::{ProviderCapabilities, TurnDelta, TurnRequest, TurnResponse};
 use anyhow::Result;
 use buadive_core::{ByokConfig, NetworkMonitor, ProviderKind, ReasoningEffort};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use tokio::sync::{mpsc, Mutex, Notify};
+use tokio::sync::{Mutex, Notify, mpsc};
 
 /// Unified multi-subscription BYOS + BYOK provider engine with persistent warm sessions across
 /// Antigravity/Cursor/Kiro/OpenCode (ACP), Codex (`app-server`), Claude (`stream-json`),
@@ -137,7 +137,10 @@ impl ProviderEngine {
             ProviderKind::Kiro => Some("Starting Kiro CLI…"),
             ProviderKind::Grok => Some("Starting Grok CLI…"),
             ProviderKind::Pi => Some("Starting Pi CLI…"),
-            ProviderKind::OpenAiByok | ProviderKind::AnthropicByok | ProviderKind::GeminiByok | ProviderKind::FreebuffByok => None,
+            ProviderKind::OpenAiByok
+            | ProviderKind::AnthropicByok
+            | ProviderKind::GeminiByok
+            | ProviderKind::FreebuffByok => None,
         }
     }
 
@@ -165,6 +168,7 @@ impl ProviderEngine {
         if is_acp_provider(kind) {
             let guard = self.warm_acp.lock().await;
             return match guard.get(&(kind.clone(), self.account)) {
+                Some(c) if c.is_isolated() != self.cli_isolated(kind) => false,
                 Some(c) => c.is_alive().await,
                 None => false,
             };
@@ -218,6 +222,10 @@ impl ProviderEngine {
         *entry
     }
 
+    fn cli_isolated(&self, kind: &ProviderKind) -> bool {
+        self.isolated && kind.supports_cli_isolation()
+    }
+
     pub fn readiness_key(
         &self,
         kind: &ProviderKind,
@@ -236,7 +244,7 @@ impl ProviderEngine {
         );
         let key = ReadinessKey {
             codex_fast: codex_fast && matches!(kind, ProviderKind::Codex),
-            isolated: self.isolated && kind.supports_cli_isolation(),
+            isolated: self.cli_isolated(kind),
             ..key
         };
         key
@@ -306,8 +314,9 @@ impl ProviderEngine {
                     codex_fast,
                     new_session: true,
                     system_prompt: "No tools. Respond only to this connection check.".into(),
-                    prompt: r#"Connection check only. No actions. Return exactly {"done":"READY"}."#
-                        .into(),
+                    prompt:
+                        r#"Connection check only. No actions. Return exactly {"done":"READY"}."#
+                            .into(),
                     images: vec![],
                 };
                 match tokio::time::timeout(
@@ -356,7 +365,12 @@ impl ProviderEngine {
         if matches!(kind, ProviderKind::OpenCode) {
             self.opencode_sessions.lock().await.remove(&self.account);
         }
-        if let Some(client) = self.warm_acp.lock().await.remove(&(kind.clone(), self.account)) {
+        if let Some(client) = self
+            .warm_acp
+            .lock()
+            .await
+            .remove(&(kind.clone(), self.account))
+        {
             client.shutdown().await;
         }
     }
@@ -428,7 +442,14 @@ impl ProviderEngine {
         if kind.is_byok() {
             let text = self
                 .warm_byok
-                .run_sidecar_prompt(kind, byok, model, ReasoningEffort::Low, system_prompt, prompt)
+                .run_sidecar_prompt(
+                    kind,
+                    byok,
+                    model,
+                    ReasoningEffort::Low,
+                    system_prompt,
+                    prompt,
+                )
                 .await?;
             return Ok((!text.trim().is_empty()).then_some(text));
         }
@@ -440,6 +461,11 @@ impl ProviderEngine {
             return Ok((!text.trim().is_empty()).then_some(text));
         }
         Ok(None)
+    }
+
+    /// Why another Gemini model took the last turn, if one did.
+    pub fn take_handover(&self) -> Option<String> {
+        self.warm_byok.take_handover()
     }
 
     pub async fn send_turn(
@@ -474,7 +500,9 @@ impl ProviderEngine {
                 },
                 Err(connect_err) => {
                     if self.isolated {
-                        anyhow::bail!("CLI isolation requires a compatible Codex app-server: {connect_err:#}");
+                        anyhow::bail!(
+                            "CLI isolation requires a compatible Codex app-server: {connect_err:#}"
+                        );
                     }
                     tracing::warn!(
                         "Warm codex app-server unavailable ({connect_err:#}); falling back to codex exec"
@@ -566,7 +594,11 @@ impl ProviderEngine {
                 self.opencode_sessions.lock().await.remove(&self.account);
                 None
             } else {
-                self.opencode_sessions.lock().await.get(&self.account).cloned()
+                self.opencode_sessions
+                    .lock()
+                    .await
+                    .get(&self.account)
+                    .cloned()
             };
             let captured = Arc::new(parking_lot::Mutex::new(None));
             let res = run_cli_turn_with_opts(
@@ -585,7 +617,10 @@ impl ProviderEngine {
             if let Ok(resp) = res {
                 let new_sid = captured.lock().take();
                 if let Some(sid) = new_sid {
-                    self.opencode_sessions.lock().await.insert(self.account, sid);
+                    self.opencode_sessions
+                        .lock()
+                        .await
+                        .insert(self.account, sid);
                 }
                 return Ok(resp);
             } else if existing.is_some() {
@@ -607,7 +642,10 @@ impl ProviderEngine {
                 if let Ok(resp) = retry {
                     let new_sid = retry_captured.lock().take();
                     if let Some(sid) = new_sid {
-                        self.opencode_sessions.lock().await.insert(self.account, sid);
+                        self.opencode_sessions
+                            .lock()
+                            .await
+                            .insert(self.account, sid);
                     }
                     return Ok(resp);
                 }
@@ -786,10 +824,13 @@ impl ProviderEngine {
     }
 
     async fn get_or_connect_acp(&self, kind: ProviderKind) -> Result<Arc<WarmAcpClient>> {
+        let isolated = self.cli_isolated(&kind);
         {
             let guard = self.warm_acp.lock().await;
             if let Some(existing) = guard.get(&(kind.clone(), self.account)) {
-                if existing.is_alive().await {
+                if existing.is_isolated() != isolated {
+                    existing.shutdown().await;
+                } else if existing.is_alive().await {
                     return Ok(Arc::clone(existing));
                 }
             }
@@ -799,7 +840,9 @@ impl ProviderEngine {
             kind.clone(),
             Self::cli_startup_label(&kind).unwrap_or("Starting CLI…"),
         );
-        let connected = Arc::new(WarmAcpClient::connect(kind.clone(), self.account).await?);
+        let connected = Arc::new(
+            WarmAcpClient::connect_with_isolation(kind.clone(), self.account, isolated).await?,
+        );
         self.warm_acp
             .lock()
             .await
@@ -876,7 +919,10 @@ mod tests {
             ProviderEngine::cli_startup_label(&ProviderKind::Claude),
             Some("Starting Claude CLI…")
         );
-        assert_eq!(ProviderEngine::cli_startup_label(&ProviderKind::OpenAiByok), None);
+        assert_eq!(
+            ProviderEngine::cli_startup_label(&ProviderKind::OpenAiByok),
+            None
+        );
 
         let engine = ProviderEngine::new();
         let scoped = engine.for_account(Some(uuid::Uuid::new_v4()));
@@ -890,7 +936,9 @@ mod tests {
             let g1 = scoped.begin_startup_status(ProviderKind::Antigravity, "Starting agy acp…");
             let g2 = scoped.begin_startup_status(ProviderKind::Codex, "Starting Codex CLI…");
             assert_eq!(
-                engine.startup_status_for(&ProviderKind::Antigravity).as_deref(),
+                engine
+                    .startup_status_for(&ProviderKind::Antigravity)
+                    .as_deref(),
                 Some("Starting agy acp…")
             );
             assert_eq!(
@@ -917,12 +965,32 @@ mod tests {
 #[test]
 fn isolation_separates_readiness_across_account_scopes() {
     let engine = ProviderEngine::new();
-    let isolated = engine.clone().with_cli_isolation(true).for_account(None);
+    let isolated = engine.clone().with_cli_isolation(true);
     let key = |e: &ProviderEngine, kind| {
-        e.readiness_key(&kind, &ByokConfig::default(), "demo", ReasoningEffort::Low, false)
+        e.readiness_key(
+            &kind,
+            &ByokConfig::default(),
+            "demo",
+            ReasoningEffort::Low,
+            false,
+        )
     };
-    for kind in [ProviderKind::Codex, ProviderKind::Claude] {
+    for kind in [
+        ProviderKind::Antigravity,
+        ProviderKind::Codex,
+        ProviderKind::Claude,
+    ] {
         assert_ne!(key(&engine, kind.clone()), key(&isolated, kind));
     }
-    assert_eq!(key(&engine, ProviderKind::Pi), key(&isolated, ProviderKind::Pi));
+    let named = Some(uuid::Uuid::new_v4());
+    let agy = |e: &ProviderEngine| key(e, ProviderKind::Antigravity);
+    assert_ne!(
+        agy(&engine.for_account(named)),
+        agy(&isolated.for_account(named))
+    );
+    assert_ne!(agy(&isolated), agy(&isolated.for_account(named)));
+    assert_eq!(
+        key(&engine, ProviderKind::Pi),
+        key(&isolated, ProviderKind::Pi)
+    );
 }

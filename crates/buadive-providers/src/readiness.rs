@@ -255,7 +255,11 @@ mod tests {
         let (r1, r2) = tokio::join!(t1, t2);
         assert_eq!(r1.unwrap(), Ok((42, false)));
         assert_eq!(r2.unwrap(), Ok((42, true)));
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "concurrent checks must coalesce");
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "concurrent checks must coalesce"
+        );
 
         // Subsequent check hits cache immediately
         let r3 = cache
@@ -276,7 +280,11 @@ mod tests {
             ReasoningEffort::Low,
             2,
         );
-        assert!(cache.fresh_ready(&diff_gen, Duration::from_secs(60)).is_none());
+        assert!(
+            cache
+                .fresh_ready(&diff_gen, Duration::from_secs(60))
+                .is_none()
+        );
 
         // Account invalidation clears cached readiness immediately
         cache.invalidate_account(&ProviderKind::Antigravity, None);

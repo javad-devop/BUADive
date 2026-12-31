@@ -2,8 +2,8 @@
 use buadive_core::{AppCommand, AppConfig, SteeringHub};
 use buadive_voice::VoiceEngine;
 use parking_lot::RwLock;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 
@@ -23,10 +23,16 @@ pub fn spawn(
                 Err(RecvError::Closed) => break,
             };
             match command {
+                AppCommand::HideOutput => crate::notch::dismiss_output(),
+                AppCommand::StopSpeaking => {
+                    voice.speech_guard().cancel_on_barge_in();
+                }
                 AppCommand::StopListening => {
                     // The model can ask for this while the user is still talking. Hear them out.
                     for _ in 0..150 {
-                        if voice.ui_state().partial_transcript.trim().is_empty() { break; }
+                        if voice.ui_state().partial_transcript.trim().is_empty() {
+                            break;
+                        }
                         tokio::time::sleep(Duration::from_millis(100)).await;
                     }
                     voice.stop_listening();
@@ -50,15 +56,25 @@ pub fn spawn(
 /// Returns whether the setting changed.
 fn set_notch(config: &mut AppConfig, command: AppCommand) -> bool {
     let hide = command == AppCommand::HideNotch;
-    std::mem::replace(&mut config.hide_notch, hide) != hide
+    let speech_only = std::mem::take(&mut config.speech_only_notch);
+    std::mem::replace(&mut config.hide_notch, hide) != hide || speech_only
 }
 
 #[test]
 fn notch_commands_change_the_setting_once() {
     let mut config = AppConfig::default();
-    assert!(!set_notch(&mut config, AppCommand::ShowNotch), "already visible");
+    assert!(
+        !set_notch(&mut config, AppCommand::ShowNotch),
+        "already visible"
+    );
+    config.speech_only_notch = true;
+    assert!(set_notch(&mut config, AppCommand::ShowNotch));
+    assert!(!config.speech_only_notch);
     assert!(set_notch(&mut config, AppCommand::HideNotch) && config.hide_notch);
-    assert!(!set_notch(&mut config, AppCommand::HideNotch), "nothing to save the second time");
+    assert!(
+        !set_notch(&mut config, AppCommand::HideNotch),
+        "nothing to save the second time"
+    );
     assert!(set_notch(&mut config, AppCommand::ShowNotch) && !config.hide_notch);
 }
 
@@ -70,13 +86,23 @@ fn commands_reach_the_microphone_the_saved_settings_and_the_window() {
     let voice = VoiceEngine::start(AppConfig::default().voice, hub.clone());
     let config = Arc::new(RwLock::new(AppConfig::default()));
     let open = Arc::new(AtomicBool::new(false));
-    spawn(&rt, &hub, voice.clone(), Arc::clone(&config), Arc::clone(&open));
+    spawn(
+        &rt,
+        &hub,
+        voice.clone(),
+        Arc::clone(&config),
+        Arc::clone(&open),
+    );
     voice.start_listening();
 
-    let commands = buadive_core::app_command::parse("Stop listening, hide the notch and open BUA Dive").unwrap();
+    let commands =
+        buadive_core::app_command::parse("Stop listening, hide the notch and open BUA Dive")
+            .unwrap();
     assert!(hub.send_app_commands(&commands));
     for _ in 0..50 {
-        if open.load(Ordering::SeqCst) { break; }
+        if open.load(Ordering::SeqCst) {
+            break;
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
     assert!(open.load(Ordering::SeqCst));

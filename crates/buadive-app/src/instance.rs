@@ -20,7 +20,10 @@ mod tests {
 
         assert!(claim(&config).is_none());
         assert!(running.open_requested());
-        assert!(!running.open_requested(), "one launch opens the window once");
+        assert!(
+            !running.open_requested(),
+            "one launch opens the window once"
+        );
 
         // Windows paths ignore case, so this is still the same profile.
         #[cfg(windows)]
@@ -35,7 +38,8 @@ mod tests {
     fn other_profiles_and_update_restarts_are_not_blocked() {
         let config = std::env::temp_dir().join(format!("bua-restart-{}", std::process::id()));
         let running = claim(&config).unwrap();
-        let other = claim(&config.with_extension("other")).expect("separate profiles are independent");
+        let other =
+            claim(&config.with_extension("other")).expect("separate profiles are independent");
         assert!(!running.open_requested());
         drop(other);
 

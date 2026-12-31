@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -183,7 +183,10 @@ fn is_placeholder_decision(dec: &AgentDecision) -> bool {
     match dec {
         #[cfg(target_os = "linux")]
         AgentDecision::Ignore => false,
-        AgentDecision::Done { summary, .. } => matches!(summary.trim(), "" | "." | ".." | "..." | "…" | "<verified summary>"),
+        AgentDecision::Done { summary, .. } => matches!(
+            summary.trim(),
+            "" | "." | ".." | "..." | "…" | "<verified summary>"
+        ),
         AgentDecision::Steps { steps, .. } => steps.is_empty(),
     }
 }
@@ -223,7 +226,11 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
     let quiet = is_quiet(val) || obj.get("args").is_some_and(is_quiet);
 
     // Batch multi-action steps: {"steps": [{"tool": "...", "args": {...}}, ...]}
-    if let Some(arr) = obj.get("steps").or_else(|| obj.get("actions")).and_then(|v| v.as_array()) {
+    if let Some(arr) = obj
+        .get("steps")
+        .or_else(|| obj.get("actions"))
+        .and_then(|v| v.as_array())
+    {
         let mut steps = Vec::new();
         for item in arr {
             if let Some(sobj) = item.as_object() {
@@ -254,7 +261,11 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
                     .and_then(|v| v.as_str())
                     .unwrap_or("Done")
                     .to_string();
-                return Some(AgentDecision::Done { thought, summary, quiet: is_quiet(&steps[0].args) });
+                return Some(AgentDecision::Done {
+                    thought,
+                    summary,
+                    quiet: is_quiet(&steps[0].args),
+                });
             }
             return Some(AgentDecision::Steps { thought, steps });
         }
@@ -270,13 +281,21 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
         if tool == "done" || tool == "finish" {
             let summary = obj
                 .get("args")
-                .and_then(|a| a.get("summary").or_else(|| a.get("text")).or_else(|| a.get("message")))
+                .and_then(|a| {
+                    a.get("summary")
+                        .or_else(|| a.get("text"))
+                        .or_else(|| a.get("message"))
+                })
                 .or_else(|| obj.get("summary"))
                 .or_else(|| obj.get("text"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("Task completed.")
                 .to_string();
-            return Some(AgentDecision::Done { thought, summary, quiet });
+            return Some(AgentDecision::Done {
+                thought,
+                summary,
+                quiet,
+            });
         }
         let args = obj
             .get("args")
@@ -306,8 +325,15 @@ fn parse_decision_value(val: &Value) -> Option<AgentDecision> {
     }
 
     // An empty plan is valid: the model may hold back until a half-spoken request is clear.
-    if obj.get("steps").and_then(|v| v.as_array()).is_some_and(|a| a.is_empty()) {
-        return Some(AgentDecision::Steps { thought, steps: Vec::new() });
+    if obj
+        .get("steps")
+        .and_then(|v| v.as_array())
+        .is_some_and(|a| a.is_empty())
+    {
+        return Some(AgentDecision::Steps {
+            thought,
+            steps: Vec::new(),
+        });
     }
 
     None
@@ -369,7 +395,11 @@ fn parse_jsonl_decision(raw: &str) -> Option<AgentDecision> {
             .and_then(|v| v.as_str())
             .unwrap_or("Done")
             .to_string();
-        return Some(AgentDecision::Done { thought, summary, quiet: is_quiet(&steps[0].args) });
+        return Some(AgentDecision::Done {
+            thought,
+            summary,
+            quiet: is_quiet(&steps[0].args),
+        });
     }
     Some(AgentDecision::Steps { thought, steps })
 }
@@ -382,22 +412,34 @@ mod tests {
     fn a_reply_can_be_marked_as_already_visible() {
         for (raw, expected) in [
             (r#"{"quiet":true,"done":"Opened GitHub"}"#, true),
-            (r#"{"tool":"done","args":{"quiet":true,"summary":"Opened GitHub"}}"#, true),
-            (r#"{"steps":[{"tool":"done","args":{"quiet":true,"summary":"Opened GitHub"}}]}"#, true),
+            (
+                r#"{"tool":"done","args":{"quiet":true,"summary":"Opened GitHub"}}"#,
+                true,
+            ),
+            (
+                r#"{"steps":[{"tool":"done","args":{"quiet":true,"summary":"Opened GitHub"}}]}"#,
+                true,
+            ),
             (r#"{"done":"It is 42"}"#, false),
             (r#"{"quiet":false,"done":"It is 42"}"#, false),
         ] {
-            assert!(matches!(extract_decision(raw).unwrap(), AgentDecision::Done { quiet, .. } if quiet == expected), "{raw}");
+            assert!(
+                matches!(extract_decision(raw).unwrap(), AgentDecision::Done { quiet, .. } if quiet == expected),
+                "{raw}"
+            );
         }
         let batch = r#"{"quiet":true,"steps":[{"tool":"click","args":{"id":"e1"}},{"tool":"done","args":{"summary":"Paused"}}]}"#;
-        let AgentDecision::Steps { steps, .. } = extract_decision(batch).unwrap() else { panic!() };
+        let AgentDecision::Steps { steps, .. } = extract_decision(batch).unwrap() else {
+            panic!()
+        };
         assert_eq!(steps[1].args["quiet"], true);
         assert!(steps[0].args.get("quiet").is_none());
     }
 
     #[test]
     fn parses_single_batch_and_fenced_decisions() {
-        let d1 = extract_decision(r#"{"tool":"open_url","args":{"url":"https://youtube.com"}}"#).unwrap();
+        let d1 = extract_decision(r#"{"tool":"open_url","args":{"url":"https://youtube.com"}}"#)
+            .unwrap();
         match d1 {
             AgentDecision::Steps { steps, .. } => {
                 assert_eq!(steps.len(), 1);
@@ -453,10 +495,17 @@ mod tests {
     #[test]
     fn empty_plan_is_valid_but_never_hides_a_real_one() {
         let waiting = r#"{"thought":"Waiting to hear which file you mean.","steps":[]}"#;
-        assert!(matches!(extract_decision(waiting), Ok(AgentDecision::Steps { steps, .. }) if steps.is_empty()));
+        assert!(
+            matches!(extract_decision(waiting), Ok(AgentDecision::Steps { steps, .. }) if steps.is_empty())
+        );
         let mixed = format!(r#"{{"tool":"inspect","args":{{}}}} {waiting}"#);
-        assert!(matches!(extract_decision(&mixed), Ok(AgentDecision::Steps { steps, .. }) if steps.len() == 1));
-        assert!(matches!(extract_decision(r#"{"steps":[],"done":"Hi"}"#), Ok(AgentDecision::Done { .. })));
+        assert!(
+            matches!(extract_decision(&mixed), Ok(AgentDecision::Steps { steps, .. }) if steps.len() == 1)
+        );
+        assert!(matches!(
+            extract_decision(r#"{"steps":[],"done":"Hi"}"#),
+            Ok(AgentDecision::Done { .. })
+        ));
         assert!(extract_decision(r#"{"steps":[{"args":{}}]}"#).is_err());
     }
 }
@@ -464,6 +513,9 @@ mod tests {
 #[cfg(target_os = "linux")]
 #[test]
 fn ignored_speech_has_no_reply_payload() {
-    assert!(matches!(extract_decision(r#"{"ignore":true}"#), Ok(AgentDecision::Ignore)));
+    assert!(matches!(
+        extract_decision(r#"{"ignore":true}"#),
+        Ok(AgentDecision::Ignore)
+    ));
     assert!(extract_decision(r#"{"ignore":false}"#).is_err());
 }

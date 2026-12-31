@@ -80,7 +80,8 @@ pub async fn resolve_lens_selection(
         None
     };
 
-    let prompt_block = format_lens_prompt(selection, &source_nodes, &dest_nodes, crop_image.is_some());
+    let prompt_block =
+        format_lens_prompt(selection, &source_nodes, &dest_nodes, crop_image.is_some());
     ResolvedLensContext {
         selection: selection.clone(),
         source_nodes,

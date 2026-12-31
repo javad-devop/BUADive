@@ -53,6 +53,51 @@ class Navigation(unittest.TestCase):
             navigate({"action": "move_to_workspace", "workspace": 1})
         self.assertEqual(calls, [("wmctrl", "-s", "2"), ("wmctrl", "-r", ":ACTIVE:", "-t", "0")])
 
+    @patch.dict(os.environ, {"NIRI_SOCKET": "/run/user/1000/niri.sock"}, clear=True)
+    def test_niri(self):
+        def run(*args):
+            if args == ("niri", "msg", "--json", "workspaces"):
+                return '[{"id":3,"idx":3,"is_focused":true}]'
+            calls.append(args)
+            return ""
+
+        with patch.dict(navigate.__globals__, run=run):
+            calls = []
+            navigate({"action": "workspace", "workspace": 3})
+            navigate({"action": "next_workspace"})
+            navigate({"action": "previous_workspace"})
+            navigate({"action": "move_to_workspace", "workspace": 2})
+            navigate({"action": "resize", "dx": -40, "dy": 20})
+            navigate({"action": "move", "dx": -15, "dy": 30})
+            navigate({"action": "move_tile", "direction": "left"})
+            navigate({"action": "swap_tile", "direction": "right"})
+            navigate({"action": "focus_direction", "direction": "up"})
+            navigate({"action": "focus_monitor", "direction": "right"})
+            navigate({"action": "move_monitor", "direction": "left"})
+            navigate({"action": "fullscreen"})
+            navigate({"action": "toggle_float"})
+            self.assertEqual(
+                calls,
+                [
+                    ("niri", "msg", "action", "focus-workspace", "3"),
+                    ("niri", "msg", "action", "focus-workspace-down"),
+                    ("niri", "msg", "action", "focus-workspace-up"),
+                    ("niri", "msg", "action", "move-window-to-workspace", "--focus", "false", "2"),
+                    ("niri", "msg", "action", "set-window-width", "--", "-40"),
+                    ("niri", "msg", "action", "set-window-height", "--", "+20"),
+                    ("niri", "msg", "action", "move-floating-window", "--x=-15", "--y=+30"),
+                    ("niri", "msg", "action", "move-column-left"),
+                    ("niri", "msg", "action", "swap-window-right"),
+                    ("niri", "msg", "action", "focus-window-up"),
+                    ("niri", "msg", "action", "focus-monitor-right"),
+                    ("niri", "msg", "action", "move-window-to-monitor-left"),
+                    ("niri", "msg", "action", "fullscreen-window"),
+                    ("niri", "msg", "action", "toggle-window-floating"),
+                ],
+            )
+            with self.assertRaisesRegex(RuntimeError, "active workspace is 3"):
+                navigate({"action": "workspace", "workspace": 4})
+
     @patch.dict(os.environ, {"SWAYSOCK": "test"}, clear=True)
     def test_sway(self):
         calls = []

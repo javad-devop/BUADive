@@ -1,3 +1,4 @@
+// not Bend: upstream fontdue adapter for Linux font collections.
 //! Inter is shipped with the app so native overlays and the Rune UI share metrics.
 //! When text contains scripts missing from Inter (such as Arabic), we fall back to a system font
 //! and apply contextual shaping + visual BiDi ordering for `fontdue`'s glyph-by-glyph rasterizer.
@@ -24,6 +25,183 @@ pub fn inter(semibold: bool) -> Option<&'static Font> {
     };
     slot.get_or_init(|| Font::from_bytes(bytes, FontSettings::default()).ok())
         .as_ref()
+}
+
+// Noto Sans CJK's regional TTC faces share Unicode coverage but not glyph shapes.
+#[cfg(not(any(target_os = "macos", windows)))]
+fn noto_face(locale: &str) -> u32 {
+    let tag = locale
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let mut parts = tag.split(['-', '_']);
+    match parts.next() {
+        Some("ko") => 1,
+        Some("zh") => match (parts.next(), parts.next()) {
+            (Some("hans"), _) => 2,
+            (Some("hk" | "mo"), _) | (Some("hant"), Some("hk" | "mo")) => 4,
+            (Some("hant" | "tw"), _) => 3,
+            _ => 2,
+        },
+        _ => 0, // Japanese and the existing default for unrelated locales.
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn noto_candidates(single_face: &str) -> [(&str, u32); 5] {
+    const DEBIAN: &str = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc";
+    const ARCH: &str = "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc";
+    let index = ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .filter_map(|key| std::env::var(key).ok())
+        .find(|value| !value.is_empty())
+        .map_or(0, |locale| noto_face(&locale));
+    // Older collections can lack a regional face. Keep the original fallbacks.
+    [
+        (DEBIAN, index),
+        (ARCH, index),
+        (DEBIAN, 0),
+        (ARCH, 0),
+        (single_face, 0),
+    ]
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn noto_collection_respects_script_region_and_posix_suffixes() {
+    for (locale, index) in [
+        ("C", 0),
+        ("en_US.UTF-8", 0),
+        ("ja_JP", 0),
+        ("ko_KR.utf8", 1),
+        ("zh_CN", 2),
+        ("zh-SG", 2),
+        ("zh-Hans-TW", 2),
+        ("zh_TW.UTF-8", 3),
+        ("zh-Hant", 3),
+        ("zh_HK", 4),
+        ("zh-Hant-MO", 4),
+    ] {
+        assert_eq!(noto_face(locale), index, "{locale}");
+    }
+}
+
+/// System fallback font for Simplified Chinese scripts missing from Inter.
+fn chinese_fallback(semibold: bool) -> Option<&'static Font> {
+    static REGULAR: OnceLock<Option<Font>> = OnceLock::new();
+    static SEMIBOLD: OnceLock<Option<Font>> = OnceLock::new();
+    let slot = if semibold { &SEMIBOLD } else { &REGULAR };
+    slot.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        let candidates: &[(&str, u32)] = &[
+            (
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                if semibold { 2 } else { 0 },
+            ),
+            (
+                if semibold {
+                    "/System/Library/Fonts/STHeiti Medium.ttc"
+                } else {
+                    "/System/Library/Fonts/STHeiti Light.ttc"
+                },
+                0,
+            ),
+            ("/System/Library/Fonts/STHeiti Medium.ttc", 0),
+            ("/System/Library/Fonts/Supplemental/Songti.ttc", 0),
+            ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
+            ("/Library/Fonts/Arial Unicode.ttf", 0),
+        ];
+        #[cfg(windows)]
+        let candidates: &[(&str, u32)] = &[
+            (
+                if semibold {
+                    r"C:\Windows\Fonts\msyhbd.ttc"
+                } else {
+                    r"C:\Windows\Fonts\msyh.ttc"
+                },
+                0,
+            ),
+            (r"C:\Windows\Fonts\msyh.ttc", 0),
+        ];
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let candidates: &[(&str, u32)] =
+            &noto_candidates("/usr/share/fonts/opentype/noto/NotoSansSC-Regular.otf");
+
+        for &(path, collection_index) in candidates {
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            let settings = FontSettings {
+                collection_index,
+                ..FontSettings::default()
+            };
+            let Ok(font) = Font::from_bytes(bytes, settings) else {
+                continue;
+            };
+            if font.lookup_glyph_index('中') != 0
+                && font.lookup_glyph_index('设') != 0
+                && font.lookup_glyph_index('置') != 0
+            {
+                return Some(font);
+            }
+        }
+        None
+    })
+    .as_ref()
+}
+
+/// System fallback font for Korean / CJK scripts missing from Inter.
+fn cjk_fallback(semibold: bool) -> Option<&'static Font> {
+    static REGULAR: OnceLock<Option<Font>> = OnceLock::new();
+    static SEMIBOLD: OnceLock<Option<Font>> = OnceLock::new();
+    let slot = if semibold { &SEMIBOLD } else { &REGULAR };
+    slot.get_or_init(|| {
+        #[cfg(target_os = "macos")]
+        let candidates: &[(&str, u32)] = &[
+            (
+                "/System/Library/Fonts/AppleSDGothicNeo.ttc",
+                if semibold { 4 } else { 0 },
+            ),
+            ("/System/Library/Fonts/Supplemental/AppleGothic.ttf", 0),
+            ("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0),
+            ("/Library/Fonts/Arial Unicode.ttf", 0),
+        ];
+        #[cfg(windows)]
+        let candidates: &[(&str, u32)] = &[
+            (
+                if semibold {
+                    r"C:\Windows\Fonts\malgunbd.ttf"
+                } else {
+                    r"C:\Windows\Fonts\malgun.ttf"
+                },
+                0,
+            ),
+            (r"C:\Windows\Fonts\malgun.ttf", 0),
+            (r"C:\Windows\Fonts\msyh.ttc", 0),
+        ];
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let candidates: &[(&str, u32)] =
+            &noto_candidates("/usr/share/fonts/truetype/noto/NotoSansKR-Regular.otf");
+
+        for &(path, collection_index) in candidates {
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            let settings = FontSettings {
+                collection_index,
+                ..FontSettings::default()
+            };
+            let Ok(font) = Font::from_bytes(bytes, settings) else {
+                continue;
+            };
+            if font.lookup_glyph_index('한') != 0 && font.lookup_glyph_index('글') != 0 {
+                return Some(font);
+            }
+        }
+        None
+    })
+    .as_ref()
 }
 
 /// System fallback font that maps Arabic Presentation Forms-B (`U+FE70..U+FEFF`).
@@ -216,7 +394,11 @@ pub fn shape_visual(text: &str) -> Cow<'_, str> {
         if dirs[idx] != Dir::Neutral {
             continue;
         }
-        let left = dirs[..idx].iter().rev().copied().find(|&d| d != Dir::Neutral);
+        let left = dirs[..idx]
+            .iter()
+            .rev()
+            .copied()
+            .find(|&d| d != Dir::Neutral);
         let right = dirs[idx + 1..].iter().copied().find(|&d| d != Dir::Neutral);
         dirs[idx] = match (left, right) {
             (Some(l), Some(r)) if l == r => l,
@@ -247,7 +429,11 @@ pub fn shape_visual(text: &str) -> Cow<'_, str> {
             end += 1;
         }
         let s: String = if dir == Dir::Rtl {
-            shaped[start..end].iter().rev().map(|&c| mirror(c)).collect()
+            shaped[start..end]
+                .iter()
+                .rev()
+                .map(|&c| mirror(c))
+                .collect()
         } else {
             shaped[start..end].iter().collect()
         };
@@ -270,9 +456,33 @@ fn face_for<'a>(primary: &'a Font, ch: char) -> (&'a Font, bool) {
     if primary.lookup_glyph_index(ch) != 0 {
         return (primary, false);
     }
-    if let Some(fb) = arabic_fallback() {
-        if fb.lookup_glyph_index(ch) != 0 {
-            return (fb, true);
+    let semibold = inter(true).is_some_and(|b| std::ptr::eq(primary, b));
+    if is_rtl_char(ch) {
+        if let Some(fb) = arabic_fallback() {
+            if fb.lookup_glyph_index(ch) != 0 {
+                return (fb, true);
+            }
+        }
+        if let Some(fb) = cjk_fallback(semibold) {
+            if fb.lookup_glyph_index(ch) != 0 {
+                return (fb, true);
+            }
+        }
+    } else {
+        if let Some(fb) = chinese_fallback(semibold) {
+            if fb.lookup_glyph_index(ch) != 0 {
+                return (fb, true);
+            }
+        }
+        if let Some(fb) = cjk_fallback(semibold) {
+            if fb.lookup_glyph_index(ch) != 0 {
+                return (fb, true);
+            }
+        }
+        if let Some(fb) = arabic_fallback() {
+            if fb.lookup_glyph_index(ch) != 0 {
+                return (fb, true);
+            }
         }
     }
     (primary, false)
@@ -282,7 +492,7 @@ pub fn advance(width: f32, size: f32) -> f32 {
     (width + size * TRACKING).max(0.)
 }
 
-fn char_advance(primary: &Font, ch: char, px: f32) -> f32 {
+pub fn char_advance(primary: &Font, ch: char, px: f32) -> f32 {
     let (face, fallback) = face_for(primary, ch);
     let w = face.metrics(ch, px).advance_width;
     if fallback || is_rtl_char(ch) {
@@ -391,12 +601,73 @@ mod tests {
         assert_eq!(shape_visual("لا").as_ref(), "\u{FEFB}");
         // Mixed Arabic + English keeps English run intact left-to-right
         let mixed = shape_visual("افتح GitHub الآن");
-        assert!(mixed.contains("GitHub"), "expected intact LTR run in {mixed:?}");
+        assert!(
+            mixed.contains("GitHub"),
+            "expected intact LTR run in {mixed:?}"
+        );
         assert!(mixed.chars().any(is_arabic_presentation));
         // On macOS/Windows system fallback font resolves Arabic glyphs instead of .notdef
         if let Some(fb) = arabic_fallback() {
             assert_ne!(fb.lookup_glyph_index('\u{FEFB}'), 0);
         }
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn renders_korean_hangul_via_system_fallback() {
+        for bold in [false, true] {
+            let primary = inter(bold).unwrap();
+            let (face, used_fb) = face_for(primary, '한');
+            assert!(
+                used_fb,
+                "Korean should resolve via system CJK fallback font"
+            );
+            assert_ne!(face.lookup_glyph_index('한'), 0);
+            let (metrics, bitmap) = face.rasterize('한', 24.0);
+            assert!(metrics.width > 0 && metrics.height > 0);
+            assert!(bitmap.iter().any(|&b| b > 128));
+        }
+        let mut pixmap = Pixmap::new(500, 60).unwrap();
+        draw_text(
+            &mut pixmap,
+            inter(false).unwrap(),
+            "계산기를 열어주세요. Open Calculator.",
+            20.0,
+            12,
+            38,
+            (240, 240, 245),
+        );
+        assert!(pixmap.pixels().iter().any(|p| p.alpha() > 200));
+    }
+
+    #[cfg(any(target_os = "macos", windows))]
+    #[test]
+    fn renders_simplified_chinese_via_system_fallback() {
+        for bold in [false, true] {
+            let primary = inter(bold).unwrap();
+            for ch in ['中', '设', '置', '隐'] {
+                let (face, used_fb) = face_for(primary, ch);
+                assert!(
+                    used_fb,
+                    "Chinese '{ch}' should resolve via system fallback font"
+                );
+                assert_ne!(face.lookup_glyph_index(ch), 0, "missing glyph for '{ch}'");
+                let (metrics, bitmap) = face.rasterize(ch, 24.0);
+                assert!(metrics.width > 0 && metrics.height > 0);
+                assert!(bitmap.iter().any(|&b| b > 128));
+            }
+        }
+        let mut pixmap = Pixmap::new(500, 60).unwrap();
+        draw_text(
+            &mut pixmap,
+            inter(false).unwrap(),
+            "打开计算器并设置。Open Calculator.",
+            20.0,
+            12,
+            38,
+            (240, 240, 245),
+        );
+        assert!(pixmap.pixels().iter().any(|p| p.alpha() > 200));
     }
 }
 
@@ -404,7 +675,17 @@ mod tests {
 /// Position and size are in points.
 #[cfg(unix)]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw_outlined(pixmap: &mut Pixmap, font: &Font, text: &str, px: f32, scale: f32, x: f32, baseline: f32, face: (u8, u8, u8), edge: (u8, u8, u8)) {
+pub(crate) fn draw_outlined(
+    pixmap: &mut Pixmap,
+    font: &Font,
+    text: &str,
+    px: f32,
+    scale: f32,
+    x: f32,
+    baseline: f32,
+    face: (u8, u8, u8),
+    edge: (u8, u8, u8),
+) {
     let (x, y) = ((x * scale) as i32, (baseline * scale) as i32);
     let radius = (1.6 * scale).round() as i32;
     for dy in -radius..=radius {
@@ -421,7 +702,17 @@ pub(crate) fn draw_outlined(pixmap: &mut Pixmap, font: &Font, text: &str, px: f3
 #[test]
 fn outlined_text_has_a_light_face_and_dark_edge_but_no_box() {
     let mut pixmap = Pixmap::new(200, 60).unwrap();
-    draw_outlined(&mut pixmap, inter(true).unwrap(), "Save", 15., 2., 10., 20., (255, 255, 255), (14, 14, 16));
+    draw_outlined(
+        &mut pixmap,
+        inter(true).unwrap(),
+        "Save",
+        15.,
+        2.,
+        10.,
+        20.,
+        (255, 255, 255),
+        (14, 14, 16),
+    );
     let pixels = pixmap.pixels();
     assert!(pixels.iter().any(|p| p.alpha() == 255 && p.red() > 240));
     assert!(pixels.iter().any(|p| p.alpha() == 255 && p.red() < 30));

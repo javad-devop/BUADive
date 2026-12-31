@@ -11,7 +11,7 @@ members = [
 ]
 
 [workspace.package]
-version = "4.0.0"
+version = "5.0.0"
 edition = "2024"
 authors = ["Ali Sharjeel"]
 license = "MIT"
@@ -29,7 +29,7 @@ chrono = { version = "0.4", features = ["serde"] }
 parking_lot = "0.12"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
 libloading = "0.8"
 ort = { version = "2.0.0-rc.15", default-features = false, features = ["std", "load-dynamic", "api-24"] }
 cpal = "0.15"
@@ -39,7 +39,7 @@ fontdue = "0.9"
 clap = { version = "4.5", features = ["derive"] }
 arboard = "3.4"
 rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["shell-layout"] }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["shell-layout", "extra-widgets"] }
 rune-theme-opencode = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", features = ["slim-web-icons"] }
 windows = { version = "0.58", features = [
     "implement",

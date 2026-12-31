@@ -61,12 +61,27 @@ pub enum EvidenceLevel {
 /// Expected post-action effect declared before dispatch (D4.4 §1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExpectedEffect {
-    NewDocument { hint: String },
-    ToggleState { target_name: String, expect_checked: bool },
-    PanelRowsChanged { direction: String },
-    DraftTextPresent { editor_id: String, expected_text: String },
-    MetricValueVisible { range_hint: String, metric_hint: String },
-    ControlTransition { description: String },
+    NewDocument {
+        hint: String,
+    },
+    ToggleState {
+        target_name: String,
+        expect_checked: bool,
+    },
+    PanelRowsChanged {
+        direction: String,
+    },
+    DraftTextPresent {
+        editor_id: String,
+        expected_text: String,
+    },
+    MetricValueVisible {
+        range_hint: String,
+        metric_hint: String,
+    },
+    ControlTransition {
+        description: String,
+    },
 }
 
 impl ExpectedEffect {
@@ -78,7 +93,11 @@ impl ExpectedEffect {
                 expect_checked,
             } => format!(
                 "toggle '{target_name}' {}",
-                if *expect_checked { "checked" } else { "unchecked" }
+                if *expect_checked {
+                    "checked"
+                } else {
+                    "unchecked"
+                }
             ),
             Self::PanelRowsChanged { direction } => format!("panel rows shifted {direction}"),
             Self::DraftTextPresent { editor_id, .. } => format!("draft text in {editor_id}"),
@@ -161,7 +180,11 @@ pub fn verify_delayed_toggle(
         VerificationCheck::verified(format!(
             "Toggle '{}' confirmed {} at dt={}ms.",
             node.name,
-            if expect_checked { "checked" } else { "unchecked" },
+            if expect_checked {
+                "checked"
+            } else {
+                "unchecked"
+            },
             dt_ms
         ))
     } else if dt_ms < settle_budget_ms {
@@ -173,7 +196,11 @@ pub fn verify_delayed_toggle(
         VerificationCheck::uncertain(format!(
             "Toggle '{}' still not {} after dt={}ms.",
             node.name,
-            if expect_checked { "checked" } else { "unchecked" },
+            if expect_checked {
+                "checked"
+            } else {
+                "unchecked"
+            },
             dt_ms
         ))
     }
@@ -280,7 +307,11 @@ impl ImageDeduplicator {
     }
 
     /// True only when a previously cached crop belongs to the exact active `account_scope`.
-    pub fn can_reuse_crop_for_account(&self, crop_account_scope: &str, active_account_scope: &str) -> bool {
+    pub fn can_reuse_crop_for_account(
+        &self,
+        crop_account_scope: &str,
+        active_account_scope: &str,
+    ) -> bool {
         !crop_account_scope.is_empty() && crop_account_scope == active_account_scope
     }
 }
@@ -311,7 +342,10 @@ pub fn visible_panel_rows(snap: &UiSnapshot, panel_rect: buadive_uia::Rect) -> V
         .filter(|n| {
             !n.rect.is_empty()
                 && !n.name.trim().is_empty()
-                && matches!(n.role.as_str(), "item" | "menu" | "link" | "btn" | "text" | "tab")
+                && matches!(
+                    n.role.as_str(),
+                    "item" | "menu" | "link" | "btn" | "text" | "tab"
+                )
                 && {
                     let (cx, cy) = n.center();
                     cx >= panel_rect.left
@@ -348,18 +382,39 @@ pub fn verify_panel_scroll(
     let mut forward = 0;
     let mut backward = 0;
     for (name, y) in &before_rows {
-        if before_names.iter().filter(|n| *n == name).count() != 1 { continue; }
+        if before_names.iter().filter(|n| *n == name).count() != 1 {
+            continue;
+        }
         let mut matches = after_rows.iter().filter(|(label, _)| label == name);
-        let Some((_, next_y)) = matches.next() else { continue };
-        if matches.next().is_some() { continue; }
-        let dy = if direction == "up" { next_y - y } else { y - next_y };
-        if dy >= 12 { forward += 1; }
-        if dy <= -12 { backward += 1; }
+        let Some((_, next_y)) = matches.next() else {
+            continue;
+        };
+        if matches.next().is_some() {
+            continue;
+        }
+        let dy = if direction == "up" {
+            next_y - y
+        } else {
+            y - next_y
+        };
+        if dy >= 12 {
+            forward += 1;
+        }
+        if dy <= -12 {
+            backward += 1;
+        }
     }
-    let removed = before_names.iter().filter(|n| !after_names.contains(n)).count();
-    let added = after_names.iter().filter(|n| !before_names.contains(n)).count();
+    let removed = before_names
+        .iter()
+        .filter(|n| !after_names.contains(n))
+        .count();
+    let added = after_names
+        .iter()
+        .filter(|n| !before_names.contains(n))
+        .count();
     let changed_page = removed >= 2 && added >= 2;
-    if before.window.hwnd == after.window.hwnd && backward == 0
+    if before.window.hwnd == after.window.hwnd
+        && backward == 0
         && (forward >= 2 || changed_page || (forward == 1 && removed > 0 && added > 0))
     {
         return PanelScrollOutcome::Moved {
@@ -369,7 +424,11 @@ pub fn verify_panel_scroll(
         };
     }
     // Unchanged rows inside the panel: distinguish confirmed boundary vs missed target!
-    if panel_was_already_verified && prior_unchanged >= 1 && before_rows == after_rows && !before_rows.is_empty() {
+    if panel_was_already_verified
+        && prior_unchanged >= 1
+        && before_rows == after_rows
+        && !before_rows.is_empty()
+    {
         PanelScrollOutcome::AtBoundary {
             detail: format!(
                 "Verified panel rows stayed identical scrolling {direction}; reached scroll boundary."
@@ -508,7 +567,11 @@ pub fn verify_launch_effect(snap: &UiSnapshot, expected_needle: &str) -> Verific
         return VerificationCheck::verified("Window observed.");
     }
     let title_ok = snap.window.title.to_ascii_lowercase().contains(&needle);
-    let proc_ok = snap.window.process_name.to_ascii_lowercase().contains(&needle);
+    let proc_ok = snap
+        .window
+        .process_name
+        .to_ascii_lowercase()
+        .contains(&needle);
     let doc_ok = snap.nodes.iter().any(|n| {
         n.role == "doc"
             && n.value
@@ -545,10 +608,7 @@ pub fn verify_canvas_geometry_delta(changed_tiles: usize, global_mad: f32) -> Ve
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReviewApplyResult {
     Accepted,
-    DiscardedStale {
-        review_gen: u64,
-        current_gen: u64,
-    },
+    DiscardedStale { review_gen: u64, current_gen: u64 },
 }
 
 #[derive(Debug, Clone)]
@@ -637,7 +697,12 @@ impl VerificationTracker {
 
     pub fn snapshot(&self) -> (VerificationState, u64, u64, String) {
         let g = self.inner.read();
-        (g.state, g.execution_ms, g.verification_ms, g.last_evidence.clone())
+        (
+            g.state,
+            g.execution_ms,
+            g.verification_ms,
+            g.last_evidence.clone(),
+        )
     }
 }
 
@@ -671,26 +736,87 @@ mod tests {
             title: "Niko Omilana - YouTube".into(),
             ..Default::default()
         };
-        yt.nodes.push(node("e1", "btn", "Popular", None, Rect { left: 100, top: 200, right: 180, bottom: 230 }));
-        assert_eq!(verify_youtube_popular(&yt, "Niko Omilana").state, VerificationState::Checking);
+        yt.nodes.push(node(
+            "e1",
+            "btn",
+            "Popular",
+            None,
+            Rect {
+                left: 100,
+                top: 200,
+                right: 180,
+                bottom: 230,
+            },
+        ));
+        assert_eq!(
+            verify_youtube_popular(&yt, "Niko Omilana").state,
+            VerificationState::Checking
+        );
 
         yt.nodes[0].state = Some("selected".into());
-        assert_eq!(verify_youtube_popular(&yt, "Niko Omilana").state, VerificationState::Verified);
+        assert_eq!(
+            verify_youtube_popular(&yt, "Niko Omilana").state,
+            VerificationState::Verified
+        );
 
         let mut wa = UiSnapshot::default();
         wa.window = WindowInfo {
             hwnd: 2,
             title: "WhatsApp".into(),
-            rect: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
             ..Default::default()
         };
-        wa.nodes.push(node("e10", "text", "Ahmed", None, Rect { left: 520, top: 60, right: 640, bottom: 90 }));
-        wa.nodes.push(node("e11", "edit", "Search or start a new chat", None, Rect { left: 40, top: 110, right: 380, bottom: 145 }));
+        wa.nodes.push(node(
+            "e10",
+            "text",
+            "Ahmed",
+            None,
+            Rect {
+                left: 520,
+                top: 60,
+                right: 640,
+                bottom: 90,
+            },
+        ));
+        wa.nodes.push(node(
+            "e11",
+            "edit",
+            "Search or start a new chat",
+            None,
+            Rect {
+                left: 40,
+                top: 110,
+                right: 380,
+                bottom: 145,
+            },
+        ));
         // Missing composer -> Checking, NOT Verified!
-        assert_eq!(verify_whatsapp_chat_ready(&wa, "Ahmed").state, VerificationState::Checking);
+        assert_eq!(
+            verify_whatsapp_chat_ready(&wa, "Ahmed").state,
+            VerificationState::Checking
+        );
 
-        wa.nodes.push(node("e68", "edit", "Type a message", None, Rect { left: 500, top: 980, right: 1700, bottom: 1020 }));
-        assert_eq!(verify_whatsapp_chat_ready(&wa, "Ahmed").state, VerificationState::Verified);
+        wa.nodes.push(node(
+            "e68",
+            "edit",
+            "Type a message",
+            None,
+            Rect {
+                left: 500,
+                top: 980,
+                right: 1700,
+                bottom: 1020,
+            },
+        ));
+        assert_eq!(
+            verify_whatsapp_chat_ready(&wa, "Ahmed").state,
+            VerificationState::Verified
+        );
     }
 
     #[test]
@@ -706,7 +832,13 @@ mod tests {
 
         // Late visual check from gen1 MUST be discarded!
         assert_eq!(
-            tracker.complete_background_check(hwnd, rev_gen, VerificationState::Verified, "old roof ok", 34000),
+            tracker.complete_background_check(
+                hwnd,
+                rev_gen,
+                VerificationState::Verified,
+                "old roof ok",
+                34000
+            ),
             ReviewApplyResult::DiscardedStale {
                 review_gen: gen1,
                 current_gen: gen2,
@@ -715,7 +847,13 @@ mod tests {
 
         // Fresh check on gen2 succeeds and keeps execution_ms separate from verification_ms!
         assert_eq!(
-            tracker.complete_background_check(500, gen2, VerificationState::Verified, "new house ok", 420),
+            tracker.complete_background_check(
+                500,
+                gen2,
+                VerificationState::Verified,
+                "new house ok",
+                420
+            ),
             ReviewApplyResult::Accepted
         );
         let (state, exec_ms, verify_ms, evidence) = tracker.snapshot();
@@ -729,58 +867,126 @@ mod tests {
 #[test]
 fn wheel_proof_rejects_tooltips_and_opposite_motion() {
     use buadive_uia::{Rect, UiNode};
-    let r = Rect { left:0, right:600, top:0, bottom:600 };
+    let r = Rect {
+        left: 0,
+        right: 600,
+        top: 0,
+        bottom: 600,
+    };
     let mut before = UiSnapshot::default();
     for i in 1..4 {
-        before.nodes.push(UiNode { role:"item".into(), name:format!("item {i}"),
-            rect:Rect { top:100*i, bottom:100*i+40, ..r }, ..Default::default() });
+        before.nodes.push(UiNode {
+            role: "item".into(),
+            name: format!("item {i}"),
+            rect: Rect {
+                top: 100 * i,
+                bottom: 100 * i + 40,
+                ..r
+            },
+            ..Default::default()
+        });
     }
     let mut after = before.clone();
-    after.nodes.push(UiNode {role:"text".into(),name:"Graph tooltip".into(), rect:r, ..Default::default()});
-    let moved = |snap: &UiSnapshot, dir: &str| matches!(verify_panel_scroll(&before,snap,r,dir,false,0), PanelScrollOutcome::Moved{..});
-    assert!(!moved(&after,"down"));
-    for n in &mut after.nodes { n.rect.top -= 26; n.rect.bottom -= 26; }
-    assert!(moved(&after,"down"));
-    assert!(!moved(&after,"up"));
+    after.nodes.push(UiNode {
+        role: "text".into(),
+        name: "Graph tooltip".into(),
+        rect: r,
+        ..Default::default()
+    });
+    let moved = |snap: &UiSnapshot, dir: &str| {
+        matches!(
+            verify_panel_scroll(&before, snap, r, dir, false, 0),
+            PanelScrollOutcome::Moved { .. }
+        )
+    };
+    assert!(!moved(&after, "down"));
+    for n in &mut after.nodes {
+        n.rect.top -= 26;
+        n.rect.bottom -= 26;
+    }
+    assert!(moved(&after, "down"));
+    assert!(!moved(&after, "up"));
 }
 
 pub(crate) fn can_crop_recheck(args: &serde_json::Value, goal: &str) -> bool {
     let lower = goal.to_ascii_lowercase();
     args.is_object()
         && args.get("scope").is_none_or(|s| s == "window")
-        && args.get("resolution").is_none_or(|s| s == "240p" || s == "360p")
-        && ["region","x","y","id","name","save_path","copy_to_clipboard"].iter()
-            .all(|k| args.get(*k).is_none())
-        && !["screenshot","screen shot","capture","full screen","entire window","whole screen",
-            "draw ","annotate","highlight","point out","where is"].iter().any(|s| lower.contains(s))
+        && args
+            .get("resolution")
+            .is_none_or(|s| s == "240p" || s == "360p")
+        && [
+            "region",
+            "x",
+            "y",
+            "id",
+            "name",
+            "save_path",
+            "copy_to_clipboard",
+        ]
+        .iter()
+        .all(|k| args.get(*k).is_none())
+        && ![
+            "screenshot",
+            "screen shot",
+            "capture",
+            "full screen",
+            "entire window",
+            "whole screen",
+            "draw ",
+            "annotate",
+            "highlight",
+            "point out",
+            "where is",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
 }
 
 pub(crate) fn recheck_region(
     before: &buadive_cursor::cv_watch::LumaFrame,
     after: &buadive_cursor::cv_watch::LumaFrame,
-) -> Option<(i32,i32,i32,i32)> {
-    if before.hwnd == 0 || before.hwnd != after.hwnd || before.bounds != after.bounds { return None; }
+) -> Option<(i32, i32, i32, i32)> {
+    if before.hwnd == 0 || before.hwnd != after.hwnd || before.bounds != after.bounds {
+        return None;
+    }
     let delta = before.diff(after);
-    if select_evidence_level(false, false, false, delta.is_visual_change(), delta.is_widespread())
-        != EvidenceLevel::DirtyCrop { return None; }
+    if select_evidence_level(
+        false,
+        false,
+        false,
+        delta.is_visual_change(),
+        delta.is_widespread(),
+    ) != EvidenceLevel::DirtyCrop
+    {
+        return None;
+    }
     let r = delta.dirty_bbox_screen(after.bounds, 48, None)?;
     let area = |w: i32, h: i32| i64::from(w) * i64::from(h);
-    (area(r.2,r.3) < area(after.bounds.2, after.bounds.3) / 2).then_some(r)
+    (area(r.2, r.3) < area(after.bounds.2, after.bounds.3) / 2).then_some(r)
 }
 
 #[test]
 fn repeat_vision_crops_only_small_changes_in_the_same_window() {
-    use buadive_cursor::cv_watch::{CV_W,CV_H,LumaFrame};
-    let make = |id,data| LumaFrame::from_luma(id,(-600,50,1600,900),data);
-    let baseline = make(1,vec![0;CV_W*CV_H]);
-    let mut patch = vec![0;CV_W*CV_H];
-    for y in 10..24 { patch[y*CV_W+28..y*CV_W+44].fill(225); }
-    let area = recheck_region(&baseline,&make(1,patch.clone())).unwrap();
+    use buadive_cursor::cv_watch::{CV_H, CV_W, LumaFrame};
+    let make = |id, data| LumaFrame::from_luma(id, (-600, 50, 1600, 900), data);
+    let baseline = make(1, vec![0; CV_W * CV_H]);
+    let mut patch = vec![0; CV_W * CV_H];
+    for y in 10..24 {
+        patch[y * CV_W + 28..y * CV_W + 44].fill(225);
+    }
+    let area = recheck_region(&baseline, &make(1, patch.clone())).unwrap();
     assert!(area.0 < 0 && area.2 < 1600);
-    assert!(recheck_region(&baseline,&make(2,patch)).is_none());
-    assert!(recheck_region(&baseline,&make(1,vec![255;CV_W*CV_H])).is_none());
-    assert!(!can_crop_recheck(&serde_json::json!({"resolution":"480p"}), "inspect"));
-    assert!(!can_crop_recheck(&serde_json::json!({}), "Take a screenshot"));
+    assert!(recheck_region(&baseline, &make(2, patch)).is_none());
+    assert!(recheck_region(&baseline, &make(1, vec![255; CV_W * CV_H])).is_none());
+    assert!(!can_crop_recheck(
+        &serde_json::json!({"resolution":"480p"}),
+        "inspect"
+    ));
+    assert!(!can_crop_recheck(
+        &serde_json::json!({}),
+        "Take a screenshot"
+    ));
 }
 
 pub(crate) fn checked_value(state: &str) -> Option<bool> {

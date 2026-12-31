@@ -26,7 +26,10 @@ pub struct SomCandidate {
 
 impl SomCandidate {
     pub fn center(&self) -> (i32, i32) {
-        ((self.rect.0 + self.rect.2) / 2, (self.rect.1 + self.rect.3) / 2)
+        (
+            (self.rect.0 + self.rect.2) / 2,
+            (self.rect.1 + self.rect.3) / 2,
+        )
     }
 }
 
@@ -48,7 +51,17 @@ fn blend_pixel(dst: &mut [u8], r: u8, g: u8, b: u8, a: u8) {
     }
 }
 
-fn fill_rect_fast(pixmap: &mut Pixmap, x0: i32, y0: i32, x1: i32, y1: i32, r: u8, g: u8, b: u8, a: u8) {
+fn fill_rect_fast(
+    pixmap: &mut Pixmap,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) {
     let w = pixmap.width() as i32;
     let h = pixmap.height() as i32;
     let lx = x0.clamp(0, w - 1);
@@ -69,7 +82,17 @@ fn fill_rect_fast(pixmap: &mut Pixmap, x0: i32, y0: i32, x1: i32, y1: i32, r: u8
     }
 }
 
-fn stroke_rect_fast(pixmap: &mut Pixmap, x0: i32, y0: i32, x1: i32, y1: i32, r: u8, g: u8, b: u8, a: u8) {
+fn stroke_rect_fast(
+    pixmap: &mut Pixmap,
+    x0: i32,
+    y0: i32,
+    x1: i32,
+    y1: i32,
+    r: u8,
+    g: u8,
+    b: u8,
+    a: u8,
+) {
     let w = pixmap.width() as i32;
     let h = pixmap.height() as i32;
     let lx = x0.clamp(0, w - 1);
@@ -119,7 +142,8 @@ pub fn stamp_set_of_mark_on_pixmap(
     let pad_x = 4.0f32;
     let pad_y = 2.0f32;
 
-    let mut placed_boxes: Vec<(f32, f32, f32, f32)> = Vec::with_capacity(candidates.len().min(MAX_SOM_BADGES));
+    let mut placed_boxes: Vec<(f32, f32, f32, f32)> =
+        Vec::with_capacity(candidates.len().min(MAX_SOM_BADGES));
     let mut kept: Vec<SomCandidate> = Vec::with_capacity(candidates.len().min(MAX_SOM_BADGES));
 
     for cand in candidates.iter().take(MAX_SOM_BADGES) {
@@ -171,7 +195,15 @@ pub fn stamp_set_of_mark_on_pixmap(
         if let Some(f) = font {
             let text_x = (bx + (bw - tw) * 0.5).round() as i32;
             let baseline_y = (by + pad_y + font_size * 0.82).round() as i32;
-            draw_text(pixmap, f, &label, font_size, text_x, baseline_y, (255, 255, 255));
+            draw_text(
+                pixmap,
+                f,
+                &label,
+                font_size,
+                text_x,
+                baseline_y,
+                (255, 255, 255),
+            );
         }
 
         placed_boxes.push((bx, by, bw, bh));
@@ -202,7 +234,11 @@ pub fn stamp_set_of_mark_jpeg(
     }
 
     let mut pixmap = Pixmap::new(w, h).context("Failed to allocate Set-of-Mark pixmap")?;
-    for (dst, src) in pixmap.data_mut().chunks_exact_mut(4).zip(img.as_raw().chunks_exact(4)) {
+    for (dst, src) in pixmap
+        .data_mut()
+        .chunks_exact_mut(4)
+        .zip(img.as_raw().chunks_exact(4))
+    {
         dst[0] = src[0];
         dst[1] = src[1];
         dst[2] = src[2];
@@ -212,7 +248,11 @@ pub fn stamp_set_of_mark_jpeg(
     let kept = stamp_set_of_mark_on_pixmap(&mut pixmap, orig_origin, orig_size, candidates);
 
     let mut rgb_bytes = vec![0u8; (w * h * 3) as usize];
-    for (src, dst) in pixmap.data().chunks_exact(4).zip(rgb_bytes.chunks_exact_mut(3)) {
+    for (src, dst) in pixmap
+        .data()
+        .chunks_exact(4)
+        .zip(rgb_bytes.chunks_exact_mut(3))
+    {
         dst[0] = src[0];
         dst[1] = src[1];
         dst[2] = src[2];
@@ -319,11 +359,15 @@ mod tests {
             },
         ];
 
-        let (stamped, kept) = stamp_set_of_mark_jpeg(&raw_jpeg, (0, 0), (320, 180), &cands, 80).unwrap();
+        let (stamped, kept) =
+            stamp_set_of_mark_jpeg(&raw_jpeg, (0, 0), (320, 180), &cands, 80).unwrap();
         assert_eq!(kept.len(), 2);
         assert_eq!(kept[0].index, 1);
         assert_eq!(kept[1].index, 2);
-        assert_ne!(stamped, raw_jpeg, "badges should modify the screenshot pixels");
+        assert_ne!(
+            stamped, raw_jpeg,
+            "badges should modify the screenshot pixels"
+        );
         let decoded = image::load_from_memory(&stamped).unwrap();
         assert_eq!(decoded.width(), 320);
         assert_eq!(decoded.height(), 180);

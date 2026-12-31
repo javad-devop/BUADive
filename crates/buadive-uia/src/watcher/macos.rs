@@ -3,7 +3,7 @@ use super::RawWinSignal;
 use crate::ax;
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 pub(super) fn disarm() {}
@@ -24,7 +24,8 @@ pub(super) fn spawn(
                     (last_window, last_focus) = (None, None);
                     continue;
                 }
-                let Some(pid) = ax::focused_app_pid().filter(|p| *p != std::process::id() as i32) else {
+                let Some(pid) = ax::focused_app_pid().filter(|p| *p != std::process::id() as i32)
+                else {
                     continue;
                 };
                 let app = ax::app(pid);

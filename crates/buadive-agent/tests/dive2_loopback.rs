@@ -25,7 +25,9 @@ fn shared_uia() -> UiaEngine {
 
 async fn desktop_guard() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+        .lock()
+        .await
 }
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
@@ -101,7 +103,8 @@ async fn streams_jsonl_actions_once_reuses_readiness_cache_and_records_metrics()
                 );
                 sock.write_all(c2.as_bytes()).await.unwrap();
             } else {
-                let c = sse_chunk("{\"done\":\"Second turn completed from warm readiness cache.\"}");
+                let c =
+                    sse_chunk("{\"done\":\"Second turn completed from warm readiness cache.\"}");
                 sock.write_all(c.as_bytes()).await.unwrap();
             }
             sock.write_all(b"data: [DONE]\n\n").await.unwrap();
@@ -145,15 +148,25 @@ async fn streams_jsonl_actions_once_reuses_readiness_cache_and_records_metrics()
     let streamed_count = run1
         .events
         .iter()
-        .filter(|e| e.kind == TraceEventKind::StreamAction && e.tool_name.as_deref() == Some("list_apps"))
+        .filter(|e| {
+            e.kind == TraceEventKind::StreamAction && e.tool_name.as_deref() == Some("list_apps")
+        })
         .count();
     let replayed_count = run1
         .events
         .iter()
-        .filter(|e| e.kind == TraceEventKind::ToolCall && e.tool_name.as_deref() == Some("list_apps"))
+        .filter(|e| {
+            e.kind == TraceEventKind::ToolCall && e.tool_name.as_deref() == Some("list_apps")
+        })
         .count();
-    assert_eq!(streamed_count, 1, "expected seq 1 to dispatch once during streaming");
-    assert_eq!(replayed_count, 0, "seq 1 must NEVER replay after full response arrives");
+    assert_eq!(
+        streamed_count, 1,
+        "expected seq 1 to dispatch once during streaming"
+    );
+    assert_eq!(
+        replayed_count, 0,
+        "seq 1 must NEVER replay after full response arrives"
+    );
     assert_eq!(run1.metrics.streamed_actions, 1);
     assert!(run1.metrics.first_output_ms.is_some());
     assert!(run1.metrics.first_valid_command_ms.is_some());
@@ -220,6 +233,8 @@ async fn unreachable_endpoint_blocks_local_launch_with_clear_network_diagnosis()
     cfg.byok.openai_api_key = "test-key".into();
     cfg.animate_cursor = false;
     cfg.network_health_monitoring = false;
+    // Allow hardware wheel scroll against whatever foreground window is active in CI/desktop.
+    cfg.pointer_independent_mode = false;
 
     let out = harness
         .run_task("Open Calculator", cfg, None)
@@ -228,13 +243,16 @@ async fn unreachable_endpoint_blocks_local_launch_with_clear_network_diagnosis()
     assert!(!out.success, "unreachable provider must not report success");
     let run = traces.get_run(&out.run_id).unwrap();
     assert!(
-        run.events
-            .iter()
-            .all(|e| !matches!(e.kind, TraceEventKind::ToolCall | TraceEventKind::StreamAction)),
+        run.events.iter().all(|e| !matches!(
+            e.kind,
+            TraceEventKind::ToolCall | TraceEventKind::StreamAction
+        )),
         "zero desktop actions may dispatch when readiness fails"
     );
     assert!(
-        out.summary.contains("Network") || out.summary.contains("connect") || out.summary.contains("unreachable"),
+        out.summary.contains("Network")
+            || out.summary.contains("connect")
+            || out.summary.contains("unreachable"),
         "expected network diagnosis, got: {}",
         out.summary
     );
@@ -262,6 +280,8 @@ async fn warm_mini_actions_execute_locally_with_zero_model_calls_and_fast_latenc
     cfg.byok.openai_api_key = "test-key".into();
     cfg.animate_cursor = false;
     cfg.network_health_monitoring = false;
+    // Allow hardware wheel scroll against whatever foreground window is active in CI/desktop.
+    cfg.pointer_independent_mode = false;
 
     // Seed warm ReadinessCache (simulating an active GUI session where readiness is already verified)
     let account = cfg.account_id(&cfg.provider);
@@ -284,12 +304,15 @@ async fn warm_mini_actions_execute_locally_with_zero_model_calls_and_fast_latenc
         let out = harness.run_task(cmd, cfg.clone(), None).await.unwrap();
         assert!(out.success, "mini-action '{}' failed: {}", cmd, out.summary);
         let run = traces.get_run(&out.run_id).unwrap();
-        assert_eq!(run.metrics.model_calls, 0, "mini-action '{}' must use 0 model calls", cmd);
+        assert_eq!(
+            run.metrics.model_calls, 0,
+            "mini-action '{}' must use 0 model calls",
+            cmd
+        );
         assert_eq!(run.metrics.local_actions, 1);
         assert!(
-            run.events
-                .iter()
-                .any(|e| e.kind == TraceEventKind::ToolCall && e.tool_name.as_deref() == Some(expected_tool)),
+            run.events.iter().any(|e| e.kind == TraceEventKind::ToolCall
+                && e.tool_name.as_deref() == Some(expected_tool)),
             "expected local tool '{}' for '{}'",
             expected_tool,
             cmd
@@ -304,11 +327,30 @@ async fn warm_mini_actions_execute_locally_with_zero_model_calls_and_fast_latenc
         );
     }
 
+    // With a Gemini key, a local command runs without asking the model first. This one can't be reached.
+    let mut gemini = cfg.clone();
+    gemini.provider = ProviderKind::GeminiByok;
+    gemini.byok.gemini_base_url = "http://127.0.0.1:1".into();
+    gemini.byok.gemini_api_key = "test-key".into();
+    gemini.byok.gemini_free_key = true;
+    let out = harness
+        .run_task("Press escape", gemini, None)
+        .await
+        .unwrap();
+    assert!(out.success, "{}", out.summary);
+    assert_eq!(traces.get_run(&out.run_id).unwrap().metrics.model_calls, 0);
+
     // Verified local scroll dispatches locally first (and honestly escalates only if the
     // arbitrary foreground window did not move visible UIA rows).
-    let scroll_out = harness.run_task("Scroll down", cfg.clone(), None).await.unwrap();
+    let scroll_out = harness
+        .run_task("Scroll down", cfg.clone(), None)
+        .await
+        .unwrap();
     let scroll_run = traces.get_run(&scroll_out.run_id).unwrap();
-    assert_eq!(scroll_run.metrics.local_actions, 1, "expected local scroll attempt");
+    assert_eq!(
+        scroll_run.metrics.local_actions, 1,
+        "expected local scroll attempt"
+    );
     assert!(
         scroll_run
             .events
@@ -342,9 +384,12 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
             let mut reader = BufReader::new(sock);
             let _ = read_http_request(&mut reader).await;
             let mut sock = reader.into_inner();
-            let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let headers =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
             let _ = sock.write_all(headers.as_bytes()).await;
-            let _ = sock.write_all(sse_chunk("{\"thought\":\"working").as_bytes()).await;
+            let _ = sock
+                .write_all(sse_chunk("{\"thought\":\"working").as_bytes())
+                .await;
             let _ = sock.flush().await;
             stream_started1_srv.notify_one();
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -367,14 +412,16 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
     cfg1.byok.openai_api_key = "test-key".into();
     cfg1.animate_cursor = false;
     cfg1.network_health_monitoring = false;
-    providers1.for_account(cfg1.account_id(&cfg1.provider)).mark_ready(
-        &cfg1.provider,
-        cfg1.api(),
-        &cfg1.model,
-        cfg1.reasoning_effort,
-        cfg1.codex_fast_enabled(),
-        15,
-    );
+    providers1
+        .for_account(cfg1.account_id(&cfg1.provider))
+        .mark_ready(
+            &cfg1.provider,
+            cfg1.api(),
+            &cfg1.model,
+            cfg1.reasoning_effort,
+            cfg1.codex_fast_enabled(),
+            15,
+        );
 
     let stop_sent_at = Arc::new(parking_lot::Mutex::new(None::<Instant>));
     let stop_slot = Arc::clone(&stop_sent_at);
@@ -397,8 +444,16 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
         ack_ms, stop_total_ms
     );
     assert!(!out1.success && out1.summary.contains("Cancelled"));
-    assert!(ack_ms < 50, "cancel_ack_ms was {} ms (expected <50ms)", ack_ms);
-    assert!(stop_total_ms < 180, "mid-turn Stop exit took {} ms (expected <180ms)", stop_total_ms);
+    assert!(
+        ack_ms < 50,
+        "cancel_ack_ms was {} ms (expected <50ms)",
+        ack_ms
+    );
+    assert!(
+        stop_total_ms < 180,
+        "mid-turn Stop exit took {} ms (expected <180ms)",
+        stop_total_ms
+    );
     srv1.abort();
 
     // ── 2. Mid-turn voice redirect to instant local mini-action ("Actually scratch that, scroll down")
@@ -411,9 +466,12 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
             let mut reader = BufReader::new(sock);
             let _ = read_http_request(&mut reader).await;
             let mut sock = reader.into_inner();
-            let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+            let headers =
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
             let _ = sock.write_all(headers.as_bytes()).await;
-            let _ = sock.write_all(sse_chunk("{\"thought\":\"thinking slowly").as_bytes()).await;
+            let _ = sock
+                .write_all(sse_chunk("{\"thought\":\"thinking slowly").as_bytes())
+                .await;
             let _ = sock.flush().await;
             stream_started2_srv.notify_one();
             tokio::time::sleep(Duration::from_secs(10)).await;
@@ -436,14 +494,16 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
     cfg2.byok.openai_api_key = "test-key".into();
     cfg2.animate_cursor = false;
     cfg2.network_health_monitoring = false;
-    providers2.for_account(cfg2.account_id(&cfg2.provider)).mark_ready(
-        &cfg2.provider,
-        cfg2.api(),
-        &cfg2.model,
-        cfg2.reasoning_effort,
-        cfg2.codex_fast_enabled(),
-        15,
-    );
+    providers2
+        .for_account(cfg2.account_id(&cfg2.provider))
+        .mark_ready(
+            &cfg2.provider,
+            cfg2.api(),
+            &cfg2.model,
+            cfg2.reasoning_effort,
+            cfg2.codex_fast_enabled(),
+            15,
+        );
 
     let redir_sent_at = Arc::new(parking_lot::Mutex::new(None::<Instant>));
     let redir_slot = Arc::clone(&redir_sent_at);
@@ -480,7 +540,11 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
             .any(|e| e.kind == TraceEventKind::ToolCall && e.tool_name.as_deref() == Some("hotkey")),
         "expected redirected local hotkey action"
     );
-    assert!(redir_ms < 250, "mid-turn redirect took {} ms (expected <250ms)", redir_ms);
+    assert!(
+        redir_ms < 250,
+        "mid-turn redirect took {} ms (expected <250ms)",
+        redir_ms
+    );
     srv2.abort();
 
     // ── 3. Mid-tool interruption during a 10-second `wait` -> instant local `hotkey(Escape)`
@@ -526,14 +590,16 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
     cfg3.byok.openai_api_key = "test-key".into();
     cfg3.animate_cursor = false;
     cfg3.network_health_monitoring = false;
-    providers3.for_account(cfg3.account_id(&cfg3.provider)).mark_ready(
-        &cfg3.provider,
-        cfg3.api(),
-        &cfg3.model,
-        cfg3.reasoning_effort,
-        cfg3.codex_fast_enabled(),
-        15,
-    );
+    providers3
+        .for_account(cfg3.account_id(&cfg3.provider))
+        .mark_ready(
+            &cfg3.provider,
+            cfg3.api(),
+            &cfg3.model,
+            cfg3.reasoning_effort,
+            cfg3.codex_fast_enabled(),
+            15,
+        );
 
     let tool_int_at = Arc::new(parking_lot::Mutex::new(None::<Instant>));
     let tool_slot = Arc::clone(&tool_int_at);
@@ -573,7 +639,11 @@ async fn mid_way_stop_redirect_and_tool_interruption_complete_in_milliseconds() 
             .any(|e| e.kind == TraceEventKind::ToolCall && e.tool_name.as_deref() == Some("hotkey")),
         "expected redirected local hotkey action"
     );
-    assert!(tool_int_ms < 250, "mid-tool interrupt took {} ms (expected <250ms)", tool_int_ms);
+    assert!(
+        tool_int_ms < 250,
+        "mid-tool interrupt took {} ms (expected <250ms)",
+        tool_int_ms
+    );
     srv3.abort();
 }
 
@@ -605,21 +675,42 @@ async fn offline_first_turn_retries_and_recovers_without_desktop_actions() {
             read_http_request(&mut reader).await;
             let mut sock = reader.into_inner();
             if attempt == 0 {
-                sock.write_all(b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\n\r\nnetwork is unreachable").await.unwrap();
+                sock.write_all(
+                    b"HTTP/1.1 503 Unavailable\r\nConnection: close\r\n\r\nnetwork is unreachable",
+                )
+                .await
+                .unwrap();
             } else {
                 let chunk = sse_chunk(r#"{"done":"Connection recovered."}"#);
-                let reply = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{chunk}data: [DONE]\n\n");
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n{chunk}data: [DONE]\n\n"
+                );
                 sock.write_all(reply.as_bytes()).await.unwrap();
             }
         }
     });
-    let out = tokio::time::timeout(Duration::from_secs(15),
-        harness.run_task("Explain what a keyboard is", cfg, None)).await.unwrap().unwrap();
+    let out = tokio::time::timeout(
+        Duration::from_secs(15),
+        harness.run_task("Explain what a keyboard is", cfg, None),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     assert!(out.success, "{}", out.summary);
     server.await.unwrap();
     let run = traces.get_run(&out.run_id).unwrap();
-    assert_eq!(run.events.iter().filter(|e| e.title == "Offline retry").count(), 1);
-    assert!(!run.events.iter().any(|e| e.kind == TraceEventKind::ToolCall));
+    assert_eq!(
+        run.events
+            .iter()
+            .filter(|e| e.title == "Network retry")
+            .count(),
+        1
+    );
+    assert!(
+        !run.events
+            .iter()
+            .any(|e| e.kind == TraceEventKind::ToolCall)
+    );
     assert!(harness.status().offline_retry.is_none());
 }
 
@@ -647,7 +738,8 @@ async fn steps_run_after(follow_up: &str) -> (usize, String) {
             } else {
                 json!({"done": "Finished"})
             };
-            let body = json!({"choices": [{"message": {"content": content.to_string()}}]}).to_string();
+            let body =
+                json!({"choices": [{"message": {"content": content.to_string()}}]}).to_string();
             let mut sock = reader.into_inner();
             let _ = sock.write_all(format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{body}",
@@ -673,15 +765,24 @@ async fn steps_run_after(follow_up: &str) -> (usize, String) {
     cfg.byok.openai_api_key = "test-key".into();
     cfg.animate_cursor = false;
     cfg.network_health_monitoring = false;
-    providers.for_account(cfg.account_id(&cfg.provider)).mark_ready(
-        &cfg.provider, cfg.api(), &cfg.model, cfg.reasoning_effort,
-        cfg.codex_fast_enabled(),
-        15,
-    );
+    // Allow hardware wheel scroll against whatever foreground window is active in CI/desktop.
+    cfg.pointer_independent_mode = false;
+    providers
+        .for_account(cfg.account_id(&cfg.provider))
+        .mark_ready(
+            &cfg.provider,
+            cfg.api(),
+            &cfg.model,
+            cfg.reasoning_effort,
+            cfg.codex_fast_enabled(),
+            15,
+        );
 
     let steer = hub.clone();
     let words = follow_up.split_whitespace().count();
-    let event = buadive_core::SteerEvent::voice_final(follow_up, words).in_session(91).in_utterance(2);
+    let event = buadive_core::SteerEvent::voice_final(follow_up, words)
+        .in_session(91)
+        .in_utterance(2);
     tokio::spawn(async move {
         while let Ok((_, ev)) = trace_rx.recv().await {
             if ev.title == "Tool: hotkey" {
@@ -694,11 +795,16 @@ async fn steps_run_after(follow_up: &str) -> (usize, String) {
     let goal = buadive_core::SteerEvent::voice_final("Work through the checklist carefully", 5)
         .in_session(91)
         .in_utterance(1);
-    let out = harness.run_with_events(goal, cfg, None, None, &mut rx).await.unwrap();
+    let out = harness
+        .run_with_events(goal, cfg, None, None, &mut rx)
+        .await
+        .unwrap();
     server.abort();
     assert!(out.success, "{}", out.summary);
     let run = traces.get_run(&out.run_id).unwrap();
-    let ran = run.events.iter()
+    let ran = run
+        .events
+        .iter()
         .filter(|e| e.kind == TraceEventKind::ToolCall && e.tool_name.as_deref() == Some("hotkey"))
         .count();
     let second = requests.lock().get(1).cloned().unwrap_or_default();
@@ -711,7 +817,10 @@ async fn a_change_stops_queued_steps_but_an_added_clause_does_not() {
     let (ran, request) = steps_run_after("use blue for the boxes").await;
     eprintln!("[QUEUE] change: {ran} of 30 steps ran");
     assert!(ran < 30, "a change must stop the queued steps");
-    assert!(request.contains("use blue for the boxes") && request.contains("planned steps were not run"));
+    assert!(
+        request.contains("use blue for the boxes")
+            && request.contains("planned steps were not run")
+    );
 
     let (ran, request) = steps_run_after("and use blue for the boxes").await;
     eprintln!("[QUEUE] added clause: {ran} of 30 steps ran");
@@ -738,15 +847,13 @@ async fn streamed_actions_pair_results_and_split_drawing_merges_without_ghost_ta
             let headers = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
             sock.write_all(headers.as_bytes()).await.unwrap();
             if turn == 0 {
-                let c1 = sse_chunk(
-                    "{\"seq\":1,\"op\":\"list_apps\",\"args\":{\"query\":\"paint\"}}\n",
-                );
+                let c1 =
+                    sse_chunk("{\"seq\":1,\"op\":\"list_apps\",\"args\":{\"query\":\"paint\"}}\n");
                 sock.write_all(c1.as_bytes()).await.unwrap();
                 sock.flush().await.unwrap();
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                let c2 = sse_chunk(
-                    "{\"seq\":2,\"op\":\"hotkey\",\"args\":{\"keys\":\"escape\"}}\n",
-                );
+                let c2 =
+                    sse_chunk("{\"seq\":2,\"op\":\"hotkey\",\"args\":{\"keys\":\"escape\"}}\n");
                 sock.write_all(c2.as_bytes()).await.unwrap();
             } else {
                 let c = sse_chunk("{\"done\":\"Drew the two-story house.\"}");
@@ -776,14 +883,16 @@ async fn streamed_actions_pair_results_and_split_drawing_merges_without_ghost_ta
     cfg.animate_cursor = false;
     cfg.streaming_execution = true;
     cfg.network_health_monitoring = false;
-    providers.for_account(cfg.account_id(&cfg.provider)).mark_ready(
-        &cfg.provider,
-        cfg.api(),
-        &cfg.model,
-        cfg.reasoning_effort,
-        cfg.codex_fast_enabled(),
-        15,
-    );
+    providers
+        .for_account(cfg.account_id(&cfg.provider))
+        .mark_ready(
+            &cfg.provider,
+            cfg.api(),
+            &cfg.model,
+            cfg.reasoning_effort,
+            cfg.codex_fast_enabled(),
+            15,
+        );
 
     let steer = hub.clone();
     tokio::spawn(async move {
@@ -810,7 +919,11 @@ async fn streamed_actions_pair_results_and_split_drawing_merges_without_ghost_ta
 
     assert!(out.success, "split drawing failed: {}", out.summary);
     let seen_reqs = requests.lock();
-    assert_eq!(seen_reqs.len(), 2, "expected turn 1 plan + turn 2 completion");
+    assert_eq!(
+        seen_reqs.len(),
+        2,
+        "expected turn 1 plan + turn 2 completion"
+    );
     assert!(
         seen_reqs[0].contains("Draw me a Two-story house."),
         "merged goal missing from request: {}",
@@ -819,7 +932,9 @@ async fn streamed_actions_pair_results_and_split_drawing_merges_without_ghost_ta
 
     let run = traces.get_run(&out.run_id).unwrap();
     assert!(
-        !run.events.iter().any(|e| e.title == "Paused task" || e.title == "Resuming task"),
+        !run.events
+            .iter()
+            .any(|e| e.title == "Paused task" || e.title == "Resuming task"),
         "split drawing must not stack or resume a ghost task"
     );
     let stream_calls = run
@@ -833,7 +948,10 @@ async fn streamed_actions_pair_results_and_split_drawing_merges_without_ghost_ta
         .filter(|e| e.kind == TraceEventKind::ToolResult && e.title.starts_with("Stream"))
         .count();
     assert_eq!(stream_calls, 1, "expected 1 StreamAction");
-    assert_eq!(stream_results, 1, "every StreamAction must emit a paired ToolResult with timing");
+    assert_eq!(
+        stream_results, 1,
+        "every StreamAction must emit a paired ToolResult with timing"
+    );
     assert!(
         run.events
             .iter()

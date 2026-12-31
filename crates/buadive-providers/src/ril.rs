@@ -12,8 +12,8 @@
 
 use crate::decision::PlannedStep;
 use crate::stream_parser::{
-    is_consequential_step, is_navigation_tool, validate_tool_schema, StreamParseEvent,
-    StreamedAction,
+    StreamParseEvent, StreamedAction, is_consequential_step, is_navigation_tool,
+    validate_tool_schema,
 };
 use serde_json::json;
 
@@ -339,9 +339,7 @@ pub fn parse_reflex_ril(raw: &str) -> Result<ReflexDecision, String> {
     if trimmed.is_empty() {
         return Err("empty reflex RIL output".into());
     }
-    let body = trimmed
-        .strip_prefix('«')
-        .unwrap_or(trimmed);
+    let body = trimmed.strip_prefix('«').unwrap_or(trimmed);
     let body = match body.find('»') {
         Some(end) => &body[..end],
         None => return Err("missing closing '»' in reflex RIL".into()),
@@ -495,7 +493,8 @@ fn lower_action_atom(verb: &str, arg: &str) -> Result<PlannedStep, String> {
                         }]
                     }),
                 })
-            } else if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            } else if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            {
                 Ok(PlannedStep {
                     tool: "annotate_screen".into(),
                     args: json!({"id": arg, "color": "cyan"}),
@@ -639,19 +638,27 @@ pub fn scale_normalized_vision_decision(decision: &mut ReflexDecision, rect: (i3
     let (left, top, right, bottom) = rect;
     let w = (right - left).max(1) as f64;
     let h = (bottom - top).max(1) as f64;
-    let map_x = |nx: i64| -> i64 { left as i64 + ((nx.clamp(0, 1000) as f64 / 1000.0) * w).round() as i64 };
-    let map_y = |ny: i64| -> i64 { top as i64 + ((ny.clamp(0, 1000) as f64 / 1000.0) * h).round() as i64 };
+    let map_x =
+        |nx: i64| -> i64 { left as i64 + ((nx.clamp(0, 1000) as f64 / 1000.0) * w).round() as i64 };
+    let map_y =
+        |ny: i64| -> i64 { top as i64 + ((ny.clamp(0, 1000) as f64 / 1000.0) * h).round() as i64 };
 
     let scale_step = |step: &mut PlannedStep| {
         if step.tool == "click" {
-            if let (Some(nx), Some(ny)) = (step.args.get("x").and_then(|v| v.as_i64()), step.args.get("y").and_then(|v| v.as_i64())) {
+            if let (Some(nx), Some(ny)) = (
+                step.args.get("x").and_then(|v| v.as_i64()),
+                step.args.get("y").and_then(|v| v.as_i64()),
+            ) {
                 step.args["x"] = json!(map_x(nx));
                 step.args["y"] = json!(map_y(ny));
             }
         } else if step.tool == "annotate_screen" {
             if let Some(items) = step.args.get_mut("items").and_then(|v| v.as_array_mut()) {
                 for item in items {
-                    if let (Some(nx), Some(ny)) = (item.get("cx").and_then(|v| v.as_i64()), item.get("cy").and_then(|v| v.as_i64())) {
+                    if let (Some(nx), Some(ny)) = (
+                        item.get("cx").and_then(|v| v.as_i64()),
+                        item.get("cy").and_then(|v| v.as_i64()),
+                    ) {
                         item["cx"] = json!(map_x(nx));
                         item["cy"] = json!(map_y(ny));
                     }
@@ -681,7 +688,9 @@ mod tests {
         // Split right across an escaped quote and '>' delimiter inside quoted text!
         let e1 = p.push_chunk(r#"«click!e12>type!"hello \"a>b\" world"#);
         assert_eq!(e1.len(), 1);
-        assert!(matches!(&e1[0], StreamParseEvent::Action(a) if a.seq == 1 && a.step.tool == "click" && a.step.args["id"] == "e12"));
+        assert!(
+            matches!(&e1[0], StreamParseEvent::Action(a) if a.seq == 1 && a.step.tool == "click" && a.step.args["id"] == "e12")
+        );
         // FlashCUA-style live type chunks already arrived BEFORE the closing quote!
         assert_eq!(p.drain_live_type_chunks(), vec![r#"hello "a>b" world"#]);
 
@@ -695,9 +704,15 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
-        assert!(matches!(&e2[1], StreamParseEvent::Action(a) if a.step.tool == "hotkey" && a.step.args["keys"] == "enter"));
-        assert!(matches!(&e2[2], StreamParseEvent::Action(a) if a.step.tool == "scroll" && a.step.args["amount"] == 4 && a.step.args["id"] == "e3"));
-        assert!(matches!(&e2[3], StreamParseEvent::Action(a) if a.step.tool == "click" && a.step.args["x"] == 511 && a.step.args["y"] == 413));
+        assert!(
+            matches!(&e2[1], StreamParseEvent::Action(a) if a.step.tool == "hotkey" && a.step.args["keys"] == "enter")
+        );
+        assert!(
+            matches!(&e2[2], StreamParseEvent::Action(a) if a.step.tool == "scroll" && a.step.args["amount"] == 4 && a.step.args["id"] == "e3")
+        );
+        assert!(
+            matches!(&e2[3], StreamParseEvent::Action(a) if a.step.tool == "click" && a.step.args["x"] == 511 && a.step.args["y"] == 413)
+        );
         assert!(p.finish().is_empty());
 
         // Escaped backslash + quote split right across chunks never breaks out of quotes!
@@ -710,13 +725,19 @@ mod tests {
         // Disallowed verb is rejected!
         let mut p3 = RilStreamParser::new();
         let bad = p3.push_chunk("«shell!\"rm -rf /\"»");
-        assert!(matches!(bad.as_slice(), [StreamParseEvent::Rejected { .. }]));
+        assert!(matches!(
+            bad.as_slice(),
+            [StreamParseEvent::Rejected { .. }]
+        ));
         assert!(p3.has_failed());
     }
 
     #[test]
     fn parses_reflex_v2_bridge_directives_and_batches() {
-        assert_eq!(parse_reflex_ril("wait_speech!»").unwrap(), ReflexDecision::WaitSpeech);
+        assert_eq!(
+            parse_reflex_ril("wait_speech!»").unwrap(),
+            ReflexDecision::WaitSpeech
+        );
         assert_eq!(parse_reflex_ril("«noop!»").unwrap(), ReflexDecision::Noop);
         assert_eq!(parse_reflex_ril("«stop!»").unwrap(), ReflexDecision::Stop);
         assert_eq!(

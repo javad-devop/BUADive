@@ -1,9 +1,9 @@
-use crate::engine::{is_self_process, UiaEngine};
+use crate::engine::{UiaEngine, is_self_process};
 use crate::types::UiSnapshot;
 use anyhow::Result;
 use buadive_core::{SteerEvent, SteeringHub};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 

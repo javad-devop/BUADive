@@ -1,17 +1,17 @@
 //! Per-user login startup registration (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows).
 //! Launches BUA Dive silently into the tray with the Dynamic Notch active (`buadive gui --background`).
 
-use anyhow::Result;
 #[cfg(windows)]
 use anyhow::Context;
+use anyhow::Result;
 use std::path::Path;
 #[cfg(windows)]
-use windows::core::PCWSTR;
-#[cfg(windows)]
 use windows::Win32::System::Registry::{
-    RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-    HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
+    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
+#[cfg(windows)]
+use windows::core::PCWSTR;
 
 #[cfg(windows)]
 const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -67,9 +67,7 @@ pub fn set_launch_at_startup(enabled: bool) -> Result<()> {
             .or_else(|| std::env::current_exe().ok())
             .context("Could not determine buadive.exe path for startup entry")?;
         let cmd = wide_null(&startup_command(&exe));
-        let bytes = unsafe {
-            std::slice::from_raw_parts(cmd.as_ptr() as *const u8, cmd.len() * 2)
-        };
+        let bytes = unsafe { std::slice::from_raw_parts(cmd.as_ptr() as *const u8, cmd.len() * 2) };
         let st = unsafe { RegSetValueExW(hkey, PCWSTR(name.as_ptr()), 0, REG_SZ, Some(bytes)) };
         if st.is_err() {
             Err(anyhow::anyhow!("Failed to register startup entry ({st:?})"))
@@ -132,7 +130,9 @@ mod tests {
 
     #[test]
     fn formats_quoted_background_startup_command() {
-        let cmd = startup_command(Path::new(r"C:\Users\Ali\AppData\Local\Programs\BUA Dive\buadive.exe"));
+        let cmd = startup_command(Path::new(
+            r"C:\Users\Ali\AppData\Local\Programs\BUA Dive\buadive.exe",
+        ));
         assert_eq!(
             cmd,
             r#""C:\Users\Ali\AppData\Local\Programs\BUA Dive\buadive.exe" gui --background"#

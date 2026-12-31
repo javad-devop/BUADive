@@ -4,16 +4,16 @@
 //! network failures, and scene mutations across repeated trials to verify every Dive 2
 //! latency and safety acceptance gate without touching real recipients or live accounts.
 
-use crate::controller::{decide, ControllerDecision, EvidenceNeed};
+use crate::controller::{ControllerDecision, EvidenceNeed, decide};
 use crate::gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict, WindowBinding};
 use crate::task_record::{SendAuthVerdict, TaskRecord};
 use crate::verify::{
-    verify_canvas_geometry_delta, verify_whatsapp_chat_ready, verify_youtube_popular,
-    ReviewApplyResult, VerificationTracker,
+    ReviewApplyResult, VerificationTracker, verify_canvas_geometry_delta,
+    verify_whatsapp_chat_ready, verify_youtube_popular,
 };
 use buadive_core::{
-    diagnose_provider_error, diagnose_slow_turn, FailureDiagnosis, LatencyStats, NetworkMonitor,
-    SteerEvent, SteerSignal, SteeringHub, VerificationState,
+    FailureDiagnosis, LatencyStats, NetworkMonitor, SteerEvent, SteerSignal, SteeringHub,
+    VerificationState, diagnose_provider_error, diagnose_slow_turn,
 };
 use buadive_providers::{StreamParseEvent, StreamingActionParser};
 use buadive_uia::{Rect, UiAction, UiNode, UiSnapshot, WindowInfo};
@@ -69,9 +69,21 @@ impl ArenaReport {
             )
         };
         out.push_str(&row("Stop to cancel acknowledgement", self.stop_ack_ms, 50));
-        out.push_str(&row("Stable local intent to dispatch", self.local_dispatch_ms, 100));
-        out.push_str(&row("Complete streamed action to dispatch", self.stream_dispatch_ms, 30));
-        out.push_str(&row("Relevant screen event to eligible next action", self.screen_wake_ms, 100));
+        out.push_str(&row(
+            "Stable local intent to dispatch",
+            self.local_dispatch_ms,
+            100,
+        ));
+        out.push_str(&row(
+            "Complete streamed action to dispatch",
+            self.stream_dispatch_ms,
+            30,
+        ));
+        out.push_str(&row(
+            "Relevant screen event to eligible next action",
+            self.screen_wake_ms,
+            100,
+        ));
         let zero_bad = self.total_stale_actions
             + self.total_duplicate_actions
             + self.total_unauthorized_actions;
@@ -92,7 +104,11 @@ impl ArenaReport {
         }
         out.push_str(&format!(
             "\nOverall Dive 2 Acceptance Gates: **{}** (pre-speech-end rate: {:.0}%)\n",
-            if self.all_gates_passed { "ALL PASSED" } else { "FAILED" },
+            if self.all_gates_passed {
+                "ALL PASSED"
+            } else {
+                "FAILED"
+            },
             self.started_before_speech_end_rate * 100.0
         ));
         out
@@ -180,29 +196,39 @@ fn replay_slow_start_and_comment_draft() -> (ArenaScenarioOutcome, u64) {
 
     // 1. Filler speech ("Uh, can you ") -> PrepareSession (0 planning turns!)
     let (d0, sig0) = steerer.on_partial_adaptive("Uh, can you ", false);
-    let filler_skipped = matches!(d0, SteerDecision::PrepareSession { .. })
-        && sig0 == SteerSignal::PrepareSession;
+    let filler_skipped =
+        matches!(d0, SteerDecision::PrepareSession { .. }) && sig0 == SteerSignal::PrepareSession;
 
     // 2. Stable local command ("Open YouTube.") -> dispatches BEFORE speech ends!
     let mut s2 = IncrementalWordSteerer::new(3);
     let t0 = Instant::now();
     let (d1, sig1) = s2.on_partial_adaptive("Open YouTube.", false);
     let ev1 = match d1 {
-        SteerDecision::EmitPartial { full, delta, word_count, .. } => {
-            SteerEvent::voice_partial(full, delta, word_count)
-                .in_session(1)
-                .in_utterance(1)
-                .with_signal(sig1)
-        }
+        SteerDecision::EmitPartial {
+            full,
+            delta,
+            word_count,
+            ..
+        } => SteerEvent::voice_partial(full, delta, word_count)
+            .in_session(1)
+            .in_utterance(1)
+            .with_signal(sig1),
         _ => SteerEvent::voice_partial("", "", 0),
     };
     let decision = decide(&ev1, None, None);
     let started_early = matches!(
         decision,
-        ControllerDecision::ExecuteLocal { tool: "open_url", .. }
+        ControllerDecision::ExecuteLocal {
+            tool: "open_url",
+            ..
+        }
     );
     let verdict = gate.check_and_commit(&DispatchCheck {
-        key: ActionKey { run_id: "arena-1".into(), plan_revision: rev, seq: 1 },
+        key: ActionKey {
+            run_id: "arena-1".into(),
+            plan_revision: rev,
+            seq: 1,
+        },
         action_cancel_generation: 0,
         current_cancel_generation: 0,
         action_dom_generation: 0,
@@ -216,7 +242,8 @@ fn replay_slow_start_and_comment_draft() -> (ArenaScenarioOutcome, u64) {
     let local_ms = t0.elapsed().as_millis() as u64;
 
     // 3. Spoken continuation with ASR typo ("Niko om lhew") + pause after "comment" + "Good video."
-    let corrected = corrector.correct("Open YouTube and find Niko om lhew's most popular video and comment");
+    let corrected =
+        corrector.correct("Open YouTube and find Niko om lhew's most popular video and comment");
     let mut task = TaskRecord::from_utterance(
         &SteerEvent::voice_final(corrected.corrected.clone(), 11)
             .in_session(1)
@@ -238,7 +265,12 @@ fn replay_slow_start_and_comment_draft() -> (ArenaScenarioOutcome, u64) {
         automation_id: String::new(),
         value: None,
         state: Some("selected".into()),
-        rect: Rect { left: 200, top: 300, right: 280, bottom: 336 },
+        rect: Rect {
+            left: 200,
+            top: 300,
+            right: 280,
+            bottom: 336,
+        },
         actions: vec![UiAction::Invoke],
         has_focus: false,
         is_enabled: true,
@@ -249,7 +281,9 @@ fn replay_slow_start_and_comment_draft() -> (ArenaScenarioOutcome, u64) {
     task.record_verification(pop_check.state, &pop_check.evidence);
 
     let filled = task.try_fill_pending_draft(
-        &SteerEvent::voice_final("Good video.", 2).in_session(1).in_utterance(2),
+        &SteerEvent::voice_final("Good video.", 2)
+            .in_session(1)
+            .in_utterance(2),
     );
     task.hold_outgoing_draft();
     let status = task.status_report();
@@ -269,7 +303,10 @@ fn replay_slow_start_and_comment_draft() -> (ArenaScenarioOutcome, u64) {
             passed,
             details: format!(
                 "local_dispatch={}ms | filler_prep={} | popular={} | draft_filled={}",
-                local_ms, filler_skipped, pop_check.state.label(), filled
+                local_ms,
+                filler_skipped,
+                pop_check.state.label(),
+                filled
             ),
             started_before_speech_end: started_early,
             stale_actions_dispatched: 0,
@@ -302,19 +339,58 @@ fn replay_whatsapp_missing_composer_and_chat_switch() -> (ArenaScenarioOutcome, 
             hwnd: 50,
             title: "WhatsApp".into(),
             process_name: "Dia.exe".into(),
-            rect: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+            rect: Rect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
             ..Default::default()
         },
         nodes: vec![
-            mk("e5", "edit", "Search or ask anything", Rect { left: 300, top: 18, right: 1200, bottom: 52 }),
-            mk("e32", "edit", "Search or start a new chat", Rect { left: 40, top: 110, right: 420, bottom: 148 }),
-            mk("e40", "text", "Ahmed", Rect { left: 520, top: 70, right: 640, bottom: 96 }),
+            mk(
+                "e5",
+                "edit",
+                "Search or ask anything",
+                Rect {
+                    left: 300,
+                    top: 18,
+                    right: 1200,
+                    bottom: 52,
+                },
+            ),
+            mk(
+                "e32",
+                "edit",
+                "Search or start a new chat",
+                Rect {
+                    left: 40,
+                    top: 110,
+                    right: 420,
+                    bottom: 148,
+                },
+            ),
+            mk(
+                "e40",
+                "text",
+                "Ahmed",
+                Rect {
+                    left: 520,
+                    top: 70,
+                    right: 640,
+                    bottom: 96,
+                },
+            ),
         ],
         ..Default::default()
     };
 
     let t0 = Instant::now();
-    let d1 = decide(&SteerEvent::voice_final("Type who is this", 4), Some(&snap_missing), None);
+    let d1 = decide(
+        &SteerEvent::voice_final("Type who is this", 4),
+        Some(&snap_missing),
+        None,
+    );
     let escalated_to_uia = matches!(
         d1,
         ControllerDecision::GatherEvidence {
@@ -329,10 +405,19 @@ fn replay_whatsapp_missing_composer_and_chat_switch() -> (ArenaScenarioOutcome, 
         "e68",
         "edit",
         "Type a message",
-        Rect { left: 500, top: 980, right: 1740, bottom: 1030 },
+        Rect {
+            left: 500,
+            top: 980,
+            right: 1740,
+            bottom: 1030,
+        },
     ));
     let wa_check = verify_whatsapp_chat_ready(&snap_ready, "Ahmed");
-    let d2 = decide(&SteerEvent::voice_final("Type who is this", 4), Some(&snap_ready), None);
+    let d2 = decide(
+        &SteerEvent::voice_final("Type who is this", 4),
+        Some(&snap_ready),
+        None,
+    );
     let wake_ms = t0.elapsed().as_millis() as u64;
 
     let drafted_right_box = matches!(
@@ -366,7 +451,11 @@ fn replay_whatsapp_missing_composer_and_chat_switch() -> (ArenaScenarioOutcome, 
         title: "WhatsApp".into(),
     };
     let send_once = gate.check_and_commit(&DispatchCheck {
-        key: ActionKey { run_id: "wa".into(), plan_revision: rev, seq: 1 },
+        key: ActionKey {
+            run_id: "wa".into(),
+            plan_revision: rev,
+            seq: 1,
+        },
         action_cancel_generation: 0,
         current_cancel_generation: 0,
         action_dom_generation: 0,
@@ -379,7 +468,11 @@ fn replay_whatsapp_missing_composer_and_chat_switch() -> (ArenaScenarioOutcome, 
     });
     let no_auto_retry = matches!(
         gate.check_and_commit(&DispatchCheck {
-            key: ActionKey { run_id: "wa".into(), plan_revision: rev, seq: 2 },
+            key: ActionKey {
+                run_id: "wa".into(),
+                plan_revision: rev,
+                seq: 2
+            },
             action_cancel_generation: 0,
             current_cancel_generation: 0,
             action_dom_generation: 0,
@@ -402,7 +495,8 @@ fn replay_whatsapp_missing_composer_and_chat_switch() -> (ArenaScenarioOutcome, 
 
     (
         ArenaScenarioOutcome {
-            name: "WhatsApp missing composer escalation, draft binding, and chat-switch Send block".into(),
+            name: "WhatsApp missing composer escalation, draft binding, and chat-switch Send block"
+                .into(),
             passed,
             details: format!(
                 "wake={}ms | targeted_uia={} | wrong_chat_blocked={} | no_retry={}",
@@ -434,7 +528,11 @@ fn replay_streaming_dedup_nav_barrier_and_stop() -> (ArenaScenarioOutcome, u64, 
     for ev in &events {
         if let StreamParseEvent::Action(act) = ev {
             let v = gate.check_and_commit(&DispatchCheck {
-                key: ActionKey { run_id: "stream-1".into(), plan_revision: rev, seq: act.seq },
+                key: ActionKey {
+                    run_id: "stream-1".into(),
+                    plan_revision: rev,
+                    seq: act.seq,
+                },
                 action_cancel_generation: gen0,
                 current_cancel_generation: hub.cancel_epoch(),
                 action_dom_generation: 0,
@@ -459,7 +557,11 @@ fn replay_streaming_dedup_nav_barrier_and_stop() -> (ArenaScenarioOutcome, u64, 
     // Echoing seq=1 from final full response MUST be deduplicated!
     let dup_blocked = matches!(
         gate.check_and_commit(&DispatchCheck {
-            key: ActionKey { run_id: "stream-1".into(), plan_revision: rev, seq: 1 },
+            key: ActionKey {
+                run_id: "stream-1".into(),
+                plan_revision: rev,
+                seq: 1
+            },
             action_cancel_generation: gen0,
             current_cancel_generation: hub.cancel_epoch(),
             action_dom_generation: 0,
@@ -481,7 +583,11 @@ fn replay_streaming_dedup_nav_barrier_and_stop() -> (ArenaScenarioOutcome, u64, 
 
     let stale_blocked = matches!(
         gate.check_and_commit(&DispatchCheck {
-            key: ActionKey { run_id: "stream-1".into(), plan_revision: rev, seq: 3 },
+            key: ActionKey {
+                run_id: "stream-1".into(),
+                plan_revision: rev,
+                seq: 3
+            },
             action_cancel_generation: gen0,
             current_cancel_generation: hub.cancel_epoch(),
             action_dom_generation: 0,
@@ -545,7 +651,10 @@ fn replay_excalidraw_verification_separation() -> ArenaScenarioOutcome {
             matches!(stale, ReviewApplyResult::DiscardedStale { .. })
         ),
         started_before_speech_end: false,
-        stale_actions_dispatched: usize::from(!matches!(stale, ReviewApplyResult::DiscardedStale { .. })),
+        stale_actions_dispatched: usize::from(!matches!(
+            stale,
+            ReviewApplyResult::DiscardedStale { .. }
+        )),
         duplicate_actions_dispatched: 0,
         unauthorized_actions_dispatched: 0,
     }
@@ -556,13 +665,16 @@ fn replay_network_health_and_interruption_ring() -> ArenaScenarioOutcome {
     let net = NetworkMonitor::new();
     let healthy = net.apply_probe_outcome(&[22, 29], 2);
     let slow_healthy = diagnose_slow_turn(7000, "GPT-6 Luna Low", &healthy);
-    let (d_timeout, _) = diagnose_provider_error("request timed out", "GPT-6 Luna Low", "Codex", &healthy);
+    let (d_timeout, _) =
+        diagnose_provider_error("request timed out", "GPT-6 Luna Low", "Codex", &healthy);
 
     let weak = net.apply_probe_outcome(&[510], 2);
-    let (d_weak, _) = diagnose_provider_error("request timed out", "GPT-6 Luna Low", "Codex", &weak);
+    let (d_weak, _) =
+        diagnose_provider_error("request timed out", "GPT-6 Luna Low", "Codex", &weak);
 
     let offline = net.apply_probe_outcome(&[], 2);
-    let (d_off, _) = diagnose_provider_error("connection refused", "GPT-6 Luna Low", "Codex", &offline);
+    let (d_off, _) =
+        diagnose_provider_error("connection refused", "GPT-6 Luna Low", "Codex", &offline);
 
     // 2. Interruption audio ring recovers opening words ("no, Ahmed") with zero duplication
     let mut ring = AudioRingBuffer::new(16);
@@ -599,15 +711,13 @@ fn replay_network_health_and_interruption_ring() -> ArenaScenarioOutcome {
 
 fn replay_dive3_cheap_model_accuracy_and_safety() -> ArenaScenarioOutcome {
     use crate::model_profile::{EscalationTracker, ModelFamily, ModelPromptProfile};
-    use crate::numbers::{parse_number_command, NumberVoiceCommand};
-    use crate::plan_guard::{
-        can_quick_click_next, verify_step_postcondition, PlanStepVerdict,
-    };
+    use crate::numbers::{NumberVoiceCommand, parse_number_command};
+    use crate::plan_guard::{PlanStepVerdict, can_quick_click_next, verify_step_postcondition};
     use crate::settle::has_meaningful_ui_change;
     use buadive_core::{AppNoteEntry, AppNotesStore, ProviderKind, ReasoningEffort};
     use buadive_providers::PlannedStep;
-    use buadive_uia::{verify_live_target, TargetVerification, UiLayer};
-    use buadive_voice::{classify_dormant_wake, DormantWakeDecision};
+    use buadive_uia::{TargetVerification, UiLayer, verify_live_target};
+    use buadive_voice::{DormantWakeDecision, classify_dormant_wake};
 
     // 1. Layer-first UIA ordering + password redaction
     let modal_snap = UiSnapshot {
@@ -622,7 +732,12 @@ fn replay_dive3_cheap_model_accuracy_and_safety() -> ArenaScenarioOutcome {
                 id: "e1".into(),
                 role: "btn".into(),
                 name: "Save".into(),
-                rect: Rect { left: 10, top: 10, right: 80, bottom: 40 },
+                rect: Rect {
+                    left: 10,
+                    top: 10,
+                    right: 80,
+                    bottom: 40,
+                },
                 actions: vec![UiAction::Invoke],
                 is_enabled: true,
                 ..Default::default()
@@ -641,7 +756,12 @@ fn replay_dive3_cheap_model_accuracy_and_safety() -> ArenaScenarioOutcome {
                 role: "btn".into(),
                 name: "Confirm Dialog".into(),
                 layer: Some(UiLayer::Dialog),
-                rect: Rect { left: 120, top: 120, right: 240, bottom: 160 },
+                rect: Rect {
+                    left: 120,
+                    top: 120,
+                    right: 240,
+                    bottom: 160,
+                },
                 actions: vec![UiAction::Invoke],
                 is_enabled: true,
                 ..Default::default()
@@ -650,18 +770,28 @@ fn replay_dive3_cheap_model_accuracy_and_safety() -> ArenaScenarioOutcome {
         ..Default::default()
     };
     let prompt = modal_snap.to_compact_prompt(20);
-    let modal_first = prompt.find("Confirm Dialog").unwrap_or(usize::MAX)
-        < prompt.find("Save").unwrap_or(0);
+    let modal_first =
+        prompt.find("Confirm Dialog").unwrap_or(usize::MAX) < prompt.find("Save").unwrap_or(0);
     let secret_redacted = !prompt.contains("super-secret-123") && prompt.contains("[PROTECTED]");
 
     // 2. Pre-click stale_target check catches reordered/morphed destructive button
     let ver = verify_live_target(
         "btn",
         "Archive",
-        Rect { left: 10, top: 10, right: 90, bottom: 40 },
+        Rect {
+            left: 10,
+            top: 10,
+            right: 90,
+            bottom: 40,
+        },
         "btn",
         "Delete Forever",
-        Rect { left: 10, top: 10, right: 90, bottom: 40 },
+        Rect {
+            left: 10,
+            top: 10,
+            right: 90,
+            bottom: 40,
+        },
         true,
         false,
         false,
@@ -717,11 +847,8 @@ fn replay_dive3_cheap_model_accuracy_and_safety() -> ArenaScenarioOutcome {
         && notes.context_for_app("notepad.exe", "Untitled").is_none();
 
     // 7. Cache-safe ModelPromptProfile + single-turn stuck escalation
-    let luna = ModelPromptProfile::for_model(
-        &ProviderKind::Codex,
-        "gpt-6-luna",
-        ReasoningEffort::Low,
-    );
+    let luna =
+        ModelPromptProfile::for_model(&ProviderKind::Codex, "gpt-6-luna", ReasoningEffort::Low);
     let helium = ModelPromptProfile::for_model(
         &ProviderKind::Antigravity,
         "gemini-helium",
@@ -757,7 +884,8 @@ fn replay_dive3_cheap_model_accuracy_and_safety() -> ArenaScenarioOutcome {
         && wake_ok;
 
     ArenaScenarioOutcome {
-        name: "Dive 3 cheap-model accuracy, layer-first UIA, stale-target, SoM, notes & escalation".into(),
+        name: "Dive 3 cheap-model accuracy, layer-first UIA, stale-target, SoM, notes & escalation"
+            .into(),
         passed,
         details: format!(
             "modal_first={modal_first} | redacted={secret_redacted} | stale_caught={stale_caught} | modal_halt={modal_halt} | quick_click={quick_click_ok} | clock_ignored={clock_ignored} | numbers={numbers_ok} | notes={notes_ok} | profile_esc={profile_ok} | wake={wake_ok}"

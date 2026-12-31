@@ -14,7 +14,8 @@ if not display:
     raise RuntimeError("No desktop display")
 wayland = "Wayland" in type(display).__name__
 hypr = wayland and bool(os.getenv("HYPRLAND_INSTANCE_SIGNATURE"))
-direct = wayland and (hypr or os.getenv("SWAYSOCK") or os.getenv("BUADIVE_WLR") == "1")
+niri = wayland and bool(os.getenv("NIRI_SOCKET"))
+direct = wayland and (hypr or niri or os.getenv("SWAYSOCK") or os.getenv("BUADIVE_WLR") == "1")
 portal = None
 xlib = None
 

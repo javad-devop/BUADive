@@ -202,6 +202,7 @@ class Atspi(unittest.TestCase):
 
     def test_x11_duplicate_title_never_focuses_or_closes_first_match(self):
         os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        os.environ.pop("NIRI_SOCKET", None)
         os.environ.pop("WAYLAND_DISPLAY", None)
         self.frames.append(accessible("BUA Dive docs", "frame"))
         first, second = self.dispatch("windows")
@@ -223,6 +224,50 @@ class Atspi(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Stale AT-SPI window"):
             self.dispatch("act", key, "invoke", "")
         self.control.do_action.assert_not_called()
+
+    def test_niri_window_merge_and_manage(self):
+        os.environ.pop("HYPRLAND_INSTANCE_SIGNATURE", None)
+        os.environ["NIRI_SOCKET"] = "/run/user/1000/niri.sock"
+        niri_windows = [
+            {
+                "id": 7,
+                "title": "BUA Dive docs - Chromium",
+                "app_id": "chromium",
+                "pid": 42,
+                "workspace_id": 3,
+                "is_focused": True,
+                "layout": {
+                    "window_size": [1280, 800],
+                    "tile_pos_in_workspace_view": [100.0, 50.0],
+                    "window_offset_in_tile": [4.0, 6.0],
+                },
+            }
+        ]
+        niri_workspaces = [{"id": 3, "idx": 3, "output": "DP-1", "is_focused": True}]
+        niri_outputs = {"DP-1": {"logical": {"x": 1920, "y": 0, "width": 2560, "height": 1440}}}
+
+        def niri_run(*argv):
+            if argv == ("niri", "msg", "--json", "windows"):
+                return json.dumps(niri_windows)
+            if argv == ("niri", "msg", "--json", "workspaces"):
+                return json.dumps(niri_workspaces)
+            if argv == ("niri", "msg", "--json", "outputs"):
+                return json.dumps(niri_outputs)
+            raise AssertionError(f"Unexpected command: {argv}")
+
+        self.worker["run"] = niri_run
+        self.worker["niri_window"] = Mock()
+        win, nodes = self.snapshot()
+        self.assertEqual(win["hwnd"], (42 << 16) | 1)
+        self.assertTrue(win["is_foreground"])
+        self.assertEqual(win["rect"], dict(left=2024, top=56, right=3304, bottom=856))
+        self.assertEqual(nodes[0]["rect"], dict(left=2029, top=64, right=2049, bottom=74))
+        self.dispatch("manage", win["hwnd"], "Close")
+        self.worker["niri_window"].assert_called_once()
+        # Tiled windows without tile_pos_in_workspace_view fall back to screen coordinates.
+        niri_windows[0]["layout"]["tile_pos_in_workspace_view"] = None
+        _, nodes = self.snapshot()
+        self.assertEqual(nodes[0]["rect"], dict(left=5, top=8, right=25, bottom=18))
 
     def test_changed_control_rejected_even_after_successful_verification(self):
         key = self.snapshot()[1][0]["id"]

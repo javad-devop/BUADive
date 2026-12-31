@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use arboard::{Clipboard, ImageData};
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
@@ -104,7 +104,10 @@ pub fn clipboard_write_files(paths: &[String]) -> Result<Vec<PathBuf>> {
     for raw in paths {
         let p = resolve_user_file_path(raw);
         if !p.exists() {
-            return Err(anyhow!("file not found for clipboard copy: {}", p.display()));
+            return Err(anyhow!(
+                "file not found for clipboard copy: {}",
+                p.display()
+            ));
         }
         let abs = std::fs::canonicalize(&p).unwrap_or(p);
         // Strip Windows \\?\ extended-length prefix so Explorer/Chromium CF_HDROP consumers accept it
@@ -116,7 +119,9 @@ pub fn clipboard_write_files(paths: &[String]) -> Result<Vec<PathBuf>> {
         resolved.push(normalized);
     }
     if resolved.is_empty() {
-        return Err(anyhow!("clipboard_copy_files requires at least one file path"));
+        return Err(anyhow!(
+            "clipboard_copy_files requires at least one file path"
+        ));
     }
 
     platform::write_files(&resolved)?;
@@ -140,9 +145,7 @@ fn resolve_user_file_path(raw: &str) -> PathBuf {
         ("documents/", "Documents"),
     ] {
         if low.starts_with(prefix) {
-            return profile
-                .join(folder)
-                .join(&t[prefix.len()..]);
+            return profile.join(folder).join(&t[prefix.len()..]);
         }
     }
     PathBuf::from(t)

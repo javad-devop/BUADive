@@ -47,7 +47,10 @@ fn node_signature(n: &UiNode) -> Option<String> {
     } else {
         n.value.as_deref().unwrap_or("")
     };
-    if !n.is_interactive() && is_clock_like_text(&n.name) && (val.is_empty() || is_clock_like_text(val)) {
+    if !n.is_interactive()
+        && is_clock_like_text(&n.name)
+        && (val.is_empty() || is_clock_like_text(val))
+    {
         return None;
     }
     let filtered_val = if is_clock_like_text(val) { "" } else { val };
@@ -82,7 +85,13 @@ mod tests {
         for clk in ["12:34", "12:34:56", "1:05 PM", "04:19 / 12:00", "00:01"] {
             assert!(is_clock_like_text(clk), "expected clock: {clk}");
         }
-        for real in ["Save", "Meeting at 3:00", "213x62", "Display is 42", "Error 404"] {
+        for real in [
+            "Save",
+            "Meeting at 3:00",
+            "213x62",
+            "Display is 42",
+            "Error 404",
+        ] {
             assert!(!is_clock_like_text(real), "unexpected clock: {real}");
         }
     }

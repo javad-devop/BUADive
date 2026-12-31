@@ -2,9 +2,9 @@ name: CI
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, "feature/**", "sync/**"]
   push:
-    branches: [main]
+    branches: [main, "feature/**", "sync/**"]
   workflow_dispatch:
 
 permissions:
@@ -22,6 +22,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Install Rust formatting component
+        run: rustup component add rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Test workspace
         run: cargo test --locked --workspace
       - name: Run Dive Arena replay gates

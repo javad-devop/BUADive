@@ -1,4 +1,4 @@
-//! Sway and Hyprland expose per-session virtual devices. No /dev/input access.
+//! Sway, Hyprland and Niri expose per-session virtual devices. No /dev/input access.
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use std::{
@@ -131,6 +131,7 @@ pub(super) enum Event {
 pub(super) fn send(event: Event) -> Result<bool> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none()
         || (std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_none()
+            && std::env::var_os("NIRI_SOCKET").is_none()
             && std::env::var_os("SWAYSOCK").is_none()
             && std::env::var("BUADIVE_WLR").as_deref() != Ok("1"))
     {

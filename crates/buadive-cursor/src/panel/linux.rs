@@ -1,3 +1,4 @@
+// not Bend: upstream Rust transport for the GTK panel.
 use anyhow::Result;
 use parking_lot::Mutex;
 use std::{
@@ -45,9 +46,18 @@ impl Panel {
         Ok(Self(Mutex::new(child)))
     }
     pub fn present(&self, x: i32, y: i32, p: &Pixmap, opacity: f32) {
+        self.present_scaled(x, y, p, 1., opacity);
+    }
+    pub fn present_scaled(&self, x: i32, y: i32, p: &Pixmap, scale: f32, opacity: f32) {
+        let scale = (scale.round() as u32).max(1);
         if let Some(pipe) = self.0.lock().stdin.as_mut() {
-            let _ = writeln!(pipe, "{x} {y} {} {} {opacity}", p.width(), p.height())
-                .and_then(|_| pipe.write_all(p.data()));
+            let _ = writeln!(
+                pipe,
+                "{x} {y} {} {} {opacity} {scale}",
+                p.width(),
+                p.height()
+            )
+            .and_then(|_| pipe.write_all(p.data()));
         }
     }
     pub fn set_visible(&self, visible: bool) {
@@ -66,11 +76,9 @@ impl Drop for Panel {
         let _ = c.wait();
     }
 }
-pub(crate) fn main_scale() -> f32 {
-    1.0
-}
-impl Panel {
-    pub fn present_scaled(&self, x: i32, y: i32, p: &Pixmap, _scale: f32, opacity: f32) {
-        self.present(x, y, p, opacity);
-    }
+pub(crate) fn caption_screen_at(x: i32, y: i32) -> Option<crate::caption::Screen> {
+    Some(crate::caption::Screen {
+        bounds: monitor_at(x, y)?,
+        scale: 1.,
+    })
 }

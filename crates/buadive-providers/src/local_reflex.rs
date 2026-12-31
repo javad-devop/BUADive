@@ -10,8 +10,8 @@
 //! - Forced `«` assistant prefill + GBNF grammar constraint (`0.0%` syntax error, 0 thinking tokens!)
 
 use crate::discovery::resolve_executable;
-use crate::ril::{parse_reflex_ril, ReflexDecision, REFLEX_RIL_GBNF, REFLEX_SYSTEM_PROMPT};
-use anyhow::{anyhow, Context, Result};
+use crate::ril::{REFLEX_RIL_GBNF, REFLEX_SYSTEM_PROMPT, ReflexDecision, parse_reflex_ril};
+use anyhow::{Context, Result, anyhow};
 use serde_json::json;
 use std::net::TcpListener;
 use std::path::PathBuf;
@@ -42,10 +42,15 @@ impl LocalReflexStatus {
     pub fn summary(&self) -> String {
         match (&self.model_path, &self.server_exe) {
             (Some(m), Some(_)) => {
-                let name = m.file_name().and_then(|n| n.to_str()).unwrap_or("dive-reflex");
+                let name = m
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("dive-reflex");
                 format!("Ready · {} ({} MB)", name, self.model_size_mb)
             }
-            (None, Some(_)) => "Model not installed (place dive-reflex-0.6b-Q4_K_M.gguf in reflex-pack/)".into(),
+            (None, Some(_)) => {
+                "Model not installed (place dive-reflex-0.6b-Q4_K_M.gguf in reflex-pack/)".into()
+            }
             (Some(_), None) => "llama-server not found (install ggml.llamacpp)".into(),
             (None, None) => "Not installed (optional ~390 MB CPU pack)".into(),
         }
@@ -54,7 +59,11 @@ impl LocalReflexStatus {
 
 /// Returns `%LOCALAPPDATA%\BUADive-Computer\reflex-pack` (or platform equivalent).
 pub fn reflex_pack_dir() -> Option<PathBuf> {
-    Some(buadive_core::paths::local_data_root()?.join("BUADive-Computer").join("reflex-pack"))
+    Some(
+        buadive_core::paths::local_data_root()?
+            .join("BUADive-Computer")
+            .join("reflex-pack"),
+    )
 }
 
 pub fn discover_local_reflex() -> LocalReflexStatus {
@@ -73,7 +82,9 @@ pub fn discover_local_reflex() -> LocalReflexStatus {
     if let Ok(env_p) = std::env::var("BUADIVE_REFLEX_MODEL") {
         let p = PathBuf::from(env_p.trim());
         if p.is_file() {
-            model_size_mb = std::fs::metadata(&p).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+            model_size_mb = std::fs::metadata(&p)
+                .map(|m| m.len() / (1024 * 1024))
+                .unwrap_or(0);
             model_path = Some(p);
         }
     }
@@ -82,7 +93,9 @@ pub fn discover_local_reflex() -> LocalReflexStatus {
             for name in MODEL_CANDIDATES {
                 let cand = dir.join(name);
                 if cand.is_file() {
-                    model_size_mb = std::fs::metadata(&cand).map(|m| m.len() / (1024 * 1024)).unwrap_or(0);
+                    model_size_mb = std::fs::metadata(&cand)
+                        .map(|m| m.len() / (1024 * 1024))
+                        .unwrap_or(0);
                     model_path = Some(cand);
                     break;
                 }
@@ -91,7 +104,13 @@ pub fn discover_local_reflex() -> LocalReflexStatus {
     }
 
     let server_exe = reflex_pack_dir()
-        .map(|d| d.join(if cfg!(windows) { "llama-server.exe" } else { "llama-server" }))
+        .map(|d| {
+            d.join(if cfg!(windows) {
+                "llama-server.exe"
+            } else {
+                "llama-server"
+            })
+        })
         .filter(|p| p.is_file())
         .or_else(|| resolve_executable("llama-server"));
 
@@ -142,7 +161,12 @@ impl LocalReflexClient {
     }
 
     /// Formats the exact zero-think prefill-locked Qwen3 prompt trained for `Dive-Reflex-0.6B`.
-    pub fn build_prompt(speech: &str, is_final: bool, hist: &[String], compact_dom: &str) -> String {
+    pub fn build_prompt(
+        speech: &str,
+        is_final: bool,
+        hist: &[String],
+        compact_dom: &str,
+    ) -> String {
         let wc = speech.split_whitespace().count();
         let mode = if is_final {
             "final".to_string()
@@ -151,7 +175,13 @@ impl LocalReflexClient {
         };
         let mut user = format!("SPEECH[{mode}]: \"{speech}\"\n");
         if !hist.is_empty() {
-            let tail: Vec<&str> = hist.iter().rev().take(3).rev().map(String::as_str).collect();
+            let tail: Vec<&str> = hist
+                .iter()
+                .rev()
+                .take(3)
+                .rev()
+                .map(String::as_str)
+                .collect();
             user.push_str(&format!("HIST: [{}]\n", tail.join("; ")));
         }
         user.push_str(compact_dom);
@@ -284,7 +314,8 @@ impl LocalReflexClient {
         } else {
             format!("«{content}»")
         };
-        let decision = parse_reflex_ril(&raw_ril).map_err(|e| anyhow!("invalid reflex RIL: {e}"))?;
+        let decision =
+            parse_reflex_ril(&raw_ril).map_err(|e| anyhow!("invalid reflex RIL: {e}"))?;
         Ok(LocalReflexReply {
             decision,
             raw_ril,

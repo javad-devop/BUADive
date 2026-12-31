@@ -1,5 +1,5 @@
 use crate::screenshot::{capture_scaled_bgra, foreground_hwnd, primary_screen, window_rect};
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::time::{Duration, Instant};
 
 pub const CV_W: usize = 96;
@@ -181,7 +181,11 @@ impl CvTransitionReport {
     /// whether the screen visually updated or whether an action had no visible effect.
     pub fn summary_tag(&self) -> String {
         if self.changed {
-            let win_note = if self.window_switched { ", window switched" } else { "" };
+            let win_note = if self.window_switched {
+                ", window switched"
+            } else {
+                ""
+            };
             let settle_note = if self.settled { "settled" } else { "updating" };
             format!(
                 "[CV: screen changed ({}/{} tiles{}, onset {}ms, {} in {}ms)]",
@@ -212,8 +216,8 @@ impl LumaFrame {
         let mut luma = vec![0u8; pixels];
         for (i, px) in bgra.chunks_exact(4).take(pixels).enumerate() {
             // Integer Rec.601 luma: (77*R + 150*G + 29*B) >> 8
-            luma[i] = ((77u32 * px[2] as u32 + 150u32 * px[1] as u32 + 29u32 * px[0] as u32) >> 8)
-                as u8;
+            luma[i] =
+                ((77u32 * px[2] as u32 + 150u32 * px[1] as u32 + 29u32 * px[0] as u32) >> 8) as u8;
         }
         let edges = compute_edge_map(&luma);
         Ok(Self {
@@ -359,7 +363,13 @@ pub fn wait_for_visual_transition(
     settle_timeout_ms: u64,
     poll_ms: u64,
 ) -> CvTransitionReport {
-    wait_for_visual_transition_cancellable(baseline, onset_timeout_ms, settle_timeout_ms, poll_ms, || false)
+    wait_for_visual_transition_cancellable(
+        baseline,
+        onset_timeout_ms,
+        settle_timeout_ms,
+        poll_ms,
+        || false,
+    )
 }
 
 /// Cancellable variant of `wait_for_visual_transition` for long passive monitoring waits (e.g.
@@ -519,7 +529,11 @@ mod tests {
         }
         let changed = LumaFrame::from_luma(100, (0, 0, 1920, 1080), popup);
         let d1 = changed.diff(&base);
-        assert!(d1.is_visual_change(), "expected localized popup to trigger visual change: {:?}", d1);
+        assert!(
+            d1.is_visual_change(),
+            "expected localized popup to trigger visual change: {:?}",
+            d1
+        );
         assert!(d1.changed_tiles >= 2);
         // Once popup stops animating, consecutive frames immediately report settled!
         let settled = changed.diff(&changed);
@@ -530,13 +544,20 @@ mod tests {
         assert_ne!(d1.dirty_mask, 0);
         assert!(!d1.is_widespread());
         let bbox = d1.dirty_bbox_screen((0, 0, 1920, 1080), 20, None).unwrap();
-        assert!(bbox.0 >= 400 && bbox.0 <= 520, "unexpected crop left: {bbox:?}");
-        assert!(bbox.2 <= 600 && bbox.3 <= 600, "crop should stay tight around popup: {bbox:?}");
+        assert!(
+            bbox.0 >= 400 && bbox.0 <= 520,
+            "unexpected crop left: {bbox:?}"
+        );
+        assert!(
+            bbox.2 <= 600 && bbox.3 <= 600,
+            "crop should stay tight around popup: {bbox:?}"
+        );
 
         // Clipping to an unrelated region on the far right yields None (ignores unrelated motion!)
-        assert!(d1
-            .dirty_bbox_screen((0, 0, 1920, 1080), 16, Some((1500, 600, 350, 400)))
-            .is_none());
+        assert!(
+            d1.dirty_bbox_screen((0, 0, 1920, 1080), 16, Some((1500, 600, 350, 400)))
+                .is_none()
+        );
 
         // CropFrameMeta maps image pixels strictly back into desktop coordinates & enforces account scope
         let meta = CropFrameMeta {

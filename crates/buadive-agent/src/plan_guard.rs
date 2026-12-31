@@ -7,7 +7,7 @@
 //! - Window-pinned stream guard pausing queued stream steps across window switches.
 //! - Speculative first-press candidate scoring & risk prefetch while the planner streams.
 
-use buadive_providers::{is_consequential_label, is_consequential_step, PlannedStep};
+use buadive_providers::{PlannedStep, is_consequential_label, is_consequential_step};
 use buadive_uia::{Rect, UiLayer, UiNode, UiSnapshot};
 use std::collections::HashSet;
 
@@ -83,8 +83,12 @@ pub fn has_browser_downloads_popup(snap: &UiSnapshot) -> bool {
             || low.contains("downloads popup")
             || low.contains("recent downloads");
         let is_downloads_overlay = low == "downloads"
-            && matches!(n.layer, Some(UiLayer::Dialog | UiLayer::Sheet | UiLayer::Menu))
-            || (low == "downloads" && matches!(n.role.as_str(), "win" | "pane" | "group" | "dialog"));
+            && matches!(
+                n.layer,
+                Some(UiLayer::Dialog | UiLayer::Sheet | UiLayer::Menu)
+            )
+            || (low == "downloads"
+                && matches!(n.role.as_str(), "win" | "pane" | "group" | "dialog"));
         is_popup_phrase || is_downloads_overlay
     })
 }
@@ -103,8 +107,20 @@ pub fn is_download_or_popup_trigger(step: &PlannedStep, snap: Option<&UiSnapshot
         return true;
     }
     const TRIGGER_KWS: &[&str] = &[
-        "download", "baixar", "export", "pdf", "save", "salvar", "arquivo", "anexo", "dropdown",
-        "select", "selecionar", "menu", "year", "ano",
+        "download",
+        "baixar",
+        "export",
+        "pdf",
+        "save",
+        "salvar",
+        "arquivo",
+        "anexo",
+        "dropdown",
+        "select",
+        "selecionar",
+        "menu",
+        "year",
+        "ano",
     ];
     if let Some(n) = name {
         let low = n.to_ascii_lowercase();
@@ -291,10 +307,13 @@ pub fn can_quick_click_next(
         // Never quick-click inside a modal/sheet transition or when a destructive label is targeted.
         let next_id = next.args.get("id").and_then(|v| v.as_str());
         let next_name = next.args.get("name").and_then(|v| v.as_str());
-        if let Some(node) = snap.find_node(next_id, next_name) {
-            if node.is_protected {
-                return false;
-            }
+        // The next target may only exist after the current dialog closes.
+        // Refresh before resolving it instead of grounding against stale controls.
+        let Some(node) = snap.find_node(next_id, next_name) else {
+            return false;
+        };
+        if node.is_protected || !node.is_enabled || !node.is_interactive() {
+            return false;
         }
     }
     true
@@ -315,8 +334,16 @@ pub fn is_safe_early_stream_action(step: &PlannedStep, snap: Option<&UiSnapshot>
         return true;
     }
     if step.tool == "click" {
-        if step.args.get("double").and_then(|v| v.as_bool()).unwrap_or(false)
-            || step.args.get("right").and_then(|v| v.as_bool()).unwrap_or(false)
+        if step
+            .args
+            .get("double")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || step
+                .args
+                .get("right")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
         {
             return false;
         }
@@ -341,7 +368,7 @@ pub fn is_safe_early_stream_action(step: &PlannedStep, snap: Option<&UiSnapshot>
         if !matches!(node.role.as_str(), "tab" | "link" | "menu") {
             return false;
         }
-        let low = node.name.trim().to_ascii_lowercase();
+        let low = buadive_core::romanian::fold(node.name.trim());
         const HELD_ACCOUNT_OR_COMMIT: &[&str] = &[
             "sign out",
             "log out",
@@ -359,8 +386,73 @@ pub fn is_safe_early_stream_action(step: &PlannedStep, snap: Option<&UiSnapshot>
             "pay",
             "checkout",
             "disconnect",
+            // Romanian, without diacritics
+            "deconect",
+            "iesi din cont",
+            "schimba contul",
+            "conecteaza",
+            "trimite",
+            "sterge",
+            "elimina",
+            "publica",
+            "posteaza",
+            "confirma",
+            "cumpara",
+            "plateste",
+            "finalizeaza",
+            // German, beyond the labels that `is_consequential_label` knows
+            "abmelden",
+            "anmelden",
+            "konto wechseln",
+            "entfernen",
+            "bestätigen",
         ];
-        if HELD_ACCOUNT_OR_COMMIT.iter().any(|kw| low.contains(kw)) || is_consequential_label(&node.name) {
+        // French, without accents
+        const HELD_FRENCH: &[&str] = &[
+            "deconnexion",
+            "deconnecter",
+            "se connecter",
+            "changer de compte",
+            "changer d'utilisateur",
+            "supprimer",
+            "envoyer",
+            "publier",
+            "payer",
+            "acheter",
+            "commander",
+            "confirmer",
+            "valider",
+            "resilier",
+            "paiement",
+            "virement",
+        ];
+        let french = buadive_core::french::fold(&node.name);
+        if HELD_FRENCH.iter().any(|kw| french.contains(kw)) {
+            return false;
+        }
+        const HELD_CHINESE: &[&str] = &[
+            "退出登录",
+            "注销",
+            "切换账号",
+            "登录",
+            "删除",
+            "发送",
+            "发布",
+            "支付",
+            "付款",
+            "购买",
+            "下单",
+            "提交",
+            "确认",
+            "转账",
+            "提现",
+        ];
+        if HELD_CHINESE.iter().any(|kw| node.name.contains(kw)) {
+            return false;
+        }
+        if HELD_ACCOUNT_OR_COMMIT.iter().any(|kw| low.contains(kw))
+            || is_consequential_label(&node.name)
+        {
             return false;
         }
         return true;
@@ -420,7 +512,10 @@ impl WindowPinnedStreamGuard {
         if !self.awaiting_window_refresh {
             return false;
         }
-        !matches!(step.tool.as_str(), "inspect" | "screenshot" | "wait" | "done")
+        !matches!(
+            step.tool.as_str(),
+            "inspect" | "screenshot" | "wait" | "done"
+        )
     }
 
     pub fn pinned_hwnd(&self) -> isize {
@@ -440,8 +535,8 @@ pub struct FirstPressPrefetch {
 }
 
 const STOP_WORDS: &[&str] = &[
-    "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "my", "this", "that", "it",
-    "is", "be", "click", "press", "tap", "hit", "open", "please", "can", "you",
+    "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "my", "this", "that", "it", "is",
+    "be", "click", "press", "tap", "hit", "open", "please", "can", "you",
 ];
 
 fn content_words(text: &str) -> HashSet<String> {
@@ -479,7 +574,10 @@ pub fn guess_first_press(task: &str, snap: &UiSnapshot) -> Option<FirstPressPref
 
     scored.sort_by(|a, b| b.0.cmp(&a.0));
     let (best_score, best) = *scored.first()?;
-    if scored.get(1).is_some_and(|(second, _)| *second == best_score) {
+    if scored
+        .get(1)
+        .is_some_and(|(second, _)| *second == best_score)
+    {
         return None;
     }
     let args = serde_json::json!({ "id": best.id, "name": best.name });
@@ -491,6 +589,29 @@ pub fn guess_first_press(task: &str, snap: &UiSnapshot) -> Option<FirstPressPref
         is_consequential: is_consequential_step("click", &args),
         is_protected: best.is_protected,
     })
+}
+
+/// True when the user asked ONLY to highlight/annotate/point out an element without clicking/opening it.
+pub fn goal_is_highlight_only(goal: &str) -> bool {
+    let low = goal.trim().to_ascii_lowercase().replace('’', "'");
+    let wants_highlight = [
+        "highlight",
+        "annotate",
+        "point out",
+        "point to",
+        "show me where",
+        "circle the",
+    ]
+    .iter()
+    .any(|p| low.contains(p));
+    if !wants_highlight {
+        return false;
+    }
+    ![
+        "click ", "press ", "open ", "go to ", "search ", "type ", "select ", "star it", "unstar",
+    ]
+    .iter()
+    .any(|v| low.contains(v))
 }
 
 /// Blocks accidental `click` tool calls when the user asked ONLY to highlight/show/point out
@@ -506,22 +627,140 @@ pub fn blocks_click_for_highlight_goal(
         return None;
     }
     let low = goal.trim().to_ascii_lowercase().replace('’', "'");
-    let forbids_click = [
-        "not click",
-        "don't click",
-        "do not click",
-        "without clicking",
-        "never click",
-        "no click",
+    let has_nav_or_other_action = [
+        "open ",
+        "go to ",
+        "navigate ",
+        "switch ",
+        "search ",
+        "scroll ",
+        "sort ",
+        "filter ",
+        "type ",
+        "write ",
+        "select ",
     ]
     .iter()
-    .any(|p| low.contains(p));
-    if forbids_click {
-        return Some(
-            "[BLOCKED CLICK]: The user explicitly asked NOT to click. Use `annotate_screen` to highlight the target without clicking it!".into(),
-        );
+    .any(|v| low.contains(v));
+
+    let matched_node = {
+        let id = step.args.get("id").and_then(|v| v.as_str());
+        let name = step.args.get("name").and_then(|v| v.as_str());
+        snap.and_then(|s| s.find_node(id, name))
+    };
+    let target_name = step
+        .args
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| matched_node.map(|n| n.name.clone()))
+        .unwrap_or_default();
+    let tlow = target_name.trim().to_ascii_lowercase();
+
+    let is_social_toggle = [
+        "unstar",
+        "star ",
+        "starred",
+        "unsubscribe",
+        "subscribe",
+        "unfollow",
+        "follow ",
+        "unlike",
+        "like ",
+    ]
+    .iter()
+    .any(|kw| tlow == kw.trim() || tlow.starts_with(kw) || tlow.contains(&format!(" {kw}")));
+
+    const FORBID_PHRASES: &[&str] = &[
+        "without clicking",
+        "do not click",
+        "don't click",
+        "not click",
+        "never click",
+        "no click",
+    ];
+    if let Some(phrase) = FORBID_PHRASES.iter().find(|p| low.contains(**p)) {
+        if !has_nav_or_other_action {
+            return Some(
+                "[BLOCKED CLICK]: The user explicitly asked NOT to click. Use `annotate_screen` to highlight the target without clicking it!".into(),
+            );
+        }
+        // Compound goal like "open the BUADive repository and highlight how many stars it has
+        // without clicking the Star button" or "sort by Popular and highlight the top video
+        // without clicking it": allow navigation/filter clicks, block ONLY the forbidden target!
+        let tail = low
+            .split_once(phrase)
+            .map(|(_, r)| r)
+            .unwrap_or("")
+            .split(['.', ',', ';', '\n'])
+            .next()
+            .unwrap_or("");
+        let forbidden_words: Vec<&str> = tail
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| {
+                w.len() >= 2
+                    && !matches!(
+                        *w,
+                        "the"
+                            | "a"
+                            | "an"
+                            | "on"
+                            | "it"
+                            | "them"
+                            | "that"
+                            | "this"
+                            | "button"
+                            | "btn"
+                            | "icon"
+                            | "element"
+                            | "item"
+                            | "control"
+                            | "actually"
+                            | "anything"
+                            | "into"
+                            | "onto"
+                    )
+            })
+            .collect();
+
+        if is_social_toggle {
+            return Some(format!(
+                "[BLOCKED CLICK]: The user asked NOT to click \"{}\". Use `annotate_screen` to highlight it without clicking!",
+                target_name
+            ));
+        }
+        if !forbidden_words.is_empty() {
+            let hits_forbidden = forbidden_words.iter().any(|w| tlow.contains(w));
+            if hits_forbidden {
+                return Some(format!(
+                    "[BLOCKED CLICK]: The user explicitly asked NOT to click \"{}\". Use `annotate_screen` instead!",
+                    target_name
+                ));
+            }
+        } else {
+            // Pronoun-scoped prohibition ("highlight the top video without clicking it"):
+            // block clicking a video watch link when highlighting a video, while allowing
+            // navigation/filter buttons like "Popular" or "Videos".
+            let is_video_watch_link = matched_node.is_some_and(|n| {
+                n.role == "link"
+                    && n.value
+                        .as_deref()
+                        .is_some_and(|v| v.contains("/watch?") || v.contains("/shorts/"))
+            });
+            if is_video_watch_link && low.contains("video") {
+                return Some(format!(
+                    "[BLOCKED CLICK]: The user asked to highlight the video WITHOUT clicking it! Call `annotate_screen` on \"{}\" instead.",
+                    target_name
+                ));
+            }
+        }
     }
 
+    if goal_is_highlight_only(goal) {
+        return Some(
+            "[BLOCKED CLICK ON HIGHLIGHT GOAL]: The user asked ONLY to highlight/show this item — NEVER click it! Call `annotate_screen` (or `screenshot(resolution=\"480p\")` first if the count/text isn't in UIA) instead.".into(),
+        );
+    }
     let wants_highlight = [
         "highlight",
         "annotate",
@@ -536,52 +775,9 @@ pub fn blocks_click_for_highlight_goal(
         return None;
     }
 
-    let has_explicit_action_verb = [
-        "click ",
-        "press ",
-        "open ",
-        "go to ",
-        "search ",
-        "type ",
-        "select ",
-        "star it",
-        "unstar",
-    ]
-    .iter()
-    .any(|v| low.contains(v));
-    if !has_explicit_action_verb {
-        return Some(
-            "[BLOCKED CLICK ON HIGHLIGHT GOAL]: The user asked ONLY to highlight/show this item — NEVER click it! Call `annotate_screen` (or `screenshot(resolution=\"480p\")` first if the count/text isn't in UIA) instead.".into(),
-        );
-    }
-
     // Even in a compound goal like "open my recent repo and highlight how many stars it has",
     // NEVER click a state-mutating Star/Unstar/Subscribe/Follow/Like toggle button unless
     // the user explicitly asked to click/toggle that social button!
-    let target_name = step
-        .args
-        .get("name")
-        .and_then(|v| v.as_str())
-        .map(str::to_string)
-        .or_else(|| {
-            let id = step.args.get("id").and_then(|v| v.as_str());
-            snap.and_then(|s| s.find_node(id, None)).map(|n| n.name.clone())
-        })
-        .unwrap_or_default();
-    let tlow = target_name.trim().to_ascii_lowercase();
-    let is_social_toggle = [
-        "unstar",
-        "star ",
-        "starred",
-        "unsubscribe",
-        "subscribe",
-        "unfollow",
-        "follow ",
-        "unlike",
-        "like ",
-    ]
-    .iter()
-    .any(|kw| tlow == kw.trim() || tlow.starts_with(kw) || tlow.contains(&format!(" {kw}")));
     let asks_to_toggle_social = [
         "click the star",
         "click star",
@@ -641,7 +837,10 @@ mod tests {
     fn postcondition_halts_on_unexpected_dialog_or_failed_expect_text() {
         let before = mk_snap(vec![btn("e1", "Save", None)], "Editor");
         let with_dialog = mk_snap(
-            vec![btn("e1", "Save", None), btn("e2", "Overwrite?", Some(UiLayer::Dialog))],
+            vec![
+                btn("e1", "Save", None),
+                btn("e2", "Overwrite?", Some(UiLayer::Dialog)),
+            ],
             "Editor",
         );
         let step = PlannedStep {
@@ -670,13 +869,28 @@ mod tests {
 
     #[test]
     fn quick_click_pipelines_safe_numbered_clicks_and_rejects_consequential_or_checked_steps() {
-        let s1 = PlannedStep { tool: "click".into(), args: json!({"id": "e1", "name": "7"}) };
-        let s2 = PlannedStep { tool: "click".into(), args: json!({"id": "e2", "name": "Plus"}) };
-        let s_send = PlannedStep { tool: "click".into(), args: json!({"id": "e3", "name": "Send"}) };
+        let s1 = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e1", "name": "7"}),
+        };
+        let s2 = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e2", "name": "Plus"}),
+        };
+        let s_send = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e3", "name": "Send"}),
+        };
         let s_checked = PlannedStep {
             tool: "click".into(),
             args: json!({"id": "e1", "expect_text": "7"}),
         };
+        let mut snap = mk_snap(vec![btn("e1", "7", None)], "Calculator");
+        assert!(!can_quick_click_next(&s1, &s2, Some(&snap)));
+        snap.nodes.push(btn("e2", "Plus", None));
+        assert!(can_quick_click_next(&s1, &s2, Some(&snap)));
+        snap.nodes[1].is_enabled = false;
+        assert!(!can_quick_click_next(&s1, &s2, Some(&snap)));
         assert!(can_quick_click_next(&s1, &s2, None));
         assert!(!can_quick_click_next(&s1, &s_send, None));
         assert!(!can_quick_click_next(&s_checked, &s2, None));
@@ -685,8 +899,14 @@ mod tests {
     #[test]
     fn window_pinned_stream_guard_holds_clicks_after_window_switch_until_refresh() {
         let mut guard = WindowPinnedStreamGuard::new(100);
-        let open = PlannedStep { tool: "open_app".into(), args: json!({"app": "Calculator"}) };
-        let click = PlannedStep { tool: "click".into(), args: json!({"id": "e1"}) };
+        let open = PlannedStep {
+            tool: "open_app".into(),
+            args: json!({"app": "Calculator"}),
+        };
+        let click = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e1"}),
+        };
         assert!(!guard.should_hold_stream_step(&click));
         guard.note_dispatched(&open);
         assert!(guard.should_hold_stream_step(&click));
@@ -714,13 +934,23 @@ mod tests {
         assert!(del.is_consequential);
 
         // Tie returns None
-        let tie_snap = mk_snap(vec![btn("e1", "Open File", None), btn("e2", "Open Folder", None)], "App");
+        let tie_snap = mk_snap(
+            vec![btn("e1", "Open File", None), btn("e2", "Open Folder", None)],
+            "App",
+        );
         assert!(guess_first_press("Open", &tie_snap).is_none());
     }
 
     #[test]
-    fn halts_batch_when_browser_downloads_popup_or_dropdown_appears_and_blocks_download_quick_click() {
-        let mut before = mk_snap(vec![btn("e1", "Download PDF", None), btn("e2", "Download PDF", None)], "Tax Portal - Edge");
+    fn halts_batch_when_browser_downloads_popup_or_dropdown_appears_and_blocks_download_quick_click()
+     {
+        let mut before = mk_snap(
+            vec![
+                btn("e1", "Download PDF", None),
+                btn("e2", "Download PDF", None),
+            ],
+            "Tax Portal - Edge",
+        );
         before.window.process_name = if cfg!(target_os = "macos") {
             "Microsoft Edge"
         } else {
@@ -729,8 +959,14 @@ mod tests {
         .into();
 
         // Download icon clicks must NEVER skip post-action observation via quick-click!
-        let dl1 = PlannedStep { tool: "click".into(), args: json!({"id": "e1", "name": "Download PDF"}) };
-        let dl2 = PlannedStep { tool: "click".into(), args: json!({"id": "e2", "name": "Download PDF"}) };
+        let dl1 = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e1", "name": "Download PDF"}),
+        };
+        let dl2 = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e2", "name": "Download PDF"}),
+        };
         assert!(is_download_or_popup_trigger(&dl1, Some(&before)));
         assert!(!can_quick_click_next(&dl1, &dl2, Some(&before)));
 
@@ -745,7 +981,9 @@ mod tests {
 
         // Opening a dropdown menu mid-batch also halts so the agent sees & scrolls live options
         let mut after_menu = before.clone();
-        after_menu.nodes.push(btn("e50", "2022", Some(UiLayer::Menu)));
+        after_menu
+            .nodes
+            .push(btn("e50", "2022", Some(UiLayer::Menu)));
         assert!(matches!(
             verify_step_postcondition(&dl1, Some(&before), &after_menu, false),
             PlanStepVerdict::Halt { ref reason } if reason.contains("dropdown/menu")
@@ -777,14 +1015,80 @@ mod tests {
         };
 
         // Pure highlight goal blocks any click
-        assert!(blocks_click_for_highlight_goal("Yeah, highlight how many stars it has.", &click_unstar, Some(&snap)).is_some());
+        assert!(
+            blocks_click_for_highlight_goal(
+                "Yeah, highlight how many stars it has.",
+                &click_unstar,
+                Some(&snap)
+            )
+            .is_some()
+        );
         // Explicit "not click" blocks any click
-        assert!(blocks_click_for_highlight_goal("I told you to highlight and not click.", &click_unstar_id, Some(&snap)).is_some());
+        assert!(
+            blocks_click_for_highlight_goal(
+                "I told you to highlight and not click.",
+                &click_unstar_id,
+                Some(&snap)
+            )
+            .is_some()
+        );
         // Compound goal still allows clicking the repo link, while blocking clicking Unstar!
-        let compound = "go to my repos and click on my recent repo and highlight how many stars it has";
+        let compound =
+            "go to my repos and click on my recent repo and highlight how many stars it has";
         assert!(blocks_click_for_highlight_goal(compound, &click_repo, Some(&snap)).is_none());
         assert!(blocks_click_for_highlight_goal(compound, &click_unstar, Some(&snap)).is_some());
+        // Compound goal with "without clicking the Star button" allows clicking the repo link
+        // while STILL blocking clicks on Star / Unstar!
+        let compound_forbid = "Open my GitHub profile, open the BUADive repository, and highlight how many stars it has without clicking the Star button.";
+        assert!(
+            blocks_click_for_highlight_goal(compound_forbid, &click_repo, Some(&snap)).is_none()
+        );
+        assert!(
+            blocks_click_for_highlight_goal(compound_forbid, &click_unstar, Some(&snap)).is_some()
+        );
+        assert!(
+            blocks_click_for_highlight_goal(compound_forbid, &click_unstar_id, Some(&snap))
+                .is_some()
+        );
+
+        // Compound goal "sort by Popular and highlight the top video without clicking it":
+        // allows clicking "Popular" filter while blocking clicking a YouTube watch link!
+        let mut yt_snap = mk_snap(
+            vec![
+                btn("e10", "Popular", None),
+                UiNode {
+                    id: "e11".into(),
+                    role: "link".into(),
+                    name: "$456,000 Squid Game In Real Life!".into(),
+                    value: Some("https://www.youtube.com/watch?v=0e3GPea1Tyg".into()),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+            ],
+            "MrBeast - YouTube",
+        );
+        yt_snap.window.process_name = "Dia.exe".into();
+        let yt_goal =
+            "Open YouTube, sort by Popular, and highlight the top video without clicking it.";
+        let click_popular = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e10"}),
+        };
+        let click_video = PlannedStep {
+            tool: "click".into(),
+            args: json!({"id": "e11"}),
+        };
+        assert!(blocks_click_for_highlight_goal(yt_goal, &click_popular, Some(&yt_snap)).is_none());
+        assert!(blocks_click_for_highlight_goal(yt_goal, &click_video, Some(&yt_snap)).is_some());
+
         // Explicit request to click the star button is allowed
-        assert!(blocks_click_for_highlight_goal("Can you please click the star button?", &click_unstar_id, Some(&snap)).is_none());
+        assert!(
+            blocks_click_for_highlight_goal(
+                "Can you please click the star button?",
+                &click_unstar_id,
+                Some(&snap)
+            )
+            .is_none()
+        );
     }
 }

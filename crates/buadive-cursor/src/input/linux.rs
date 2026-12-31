@@ -164,10 +164,16 @@ pub fn mouse_scroll(window: isize, (x, y): (i32, i32), direction: &str, ticks: i
     focus_if_given(window)?;
     let _restore = RestorePointer::new();
     move_to(x, y)?;
-    if wayland::send(Event::Scroll(axis, sign * ticks.clamp(1, 100)))? {
-        return Ok(());
+    let count = ticks.clamp(1, 12);
+    for i in 0..count {
+        if !wayland::send(Event::Scroll(axis, sign))? {
+            DESKTOP.call::<()>(json!(["scroll", axis, sign]))?;
+        }
+        if i + 1 < count {
+            pause(8);
+        }
     }
-    DESKTOP.call(json!(["scroll", axis, sign * ticks.clamp(1, 100)]))
+    Ok(())
 }
 pub fn send_hotkey(combo: &str) -> Result<()> {
     require_access()?;
@@ -252,15 +258,29 @@ static TOUCH: buadive_core::linux::Worker =
 /// A touch contact is independent of the Wayland mouse. Prepare may wait for
 /// hotplug. If this future is cancelled during that wait no input is dispatched.
 pub async fn independent_tap(
-    window: &buadive_uia::WindowInfo, x: i32, y: i32, cancelled: impl Fn() -> bool,
+    window: &buadive_uia::WindowInfo,
+    x: i32,
+    y: i32,
+    cancelled: impl Fn() -> bool,
 ) -> Result<()> {
     let r = window.rect;
-    ensure!(window.hwnd != 0 && window.is_foreground && !buadive_uia::is_self_window(window)
-        && r.contains_point(x, y), "Independent tap needs the active window");
+    ensure!(
+        window.hwnd != 0
+            && window.is_foreground
+            && !buadive_uia::is_self_window(window)
+            && r.contains_point(x, y),
+        "Independent tap needs the active window"
+    );
     require_access()?;
     ensure!(!cancelled(), "Cancelled by user");
-    let request = json!(["prepare", window.hwnd, window.title,
-        [r.left, r.top, r.width(), r.height()], x, y]);
+    let request = json!([
+        "prepare",
+        window.hwnd,
+        window.title,
+        [r.left, r.top, r.width(), r.height()],
+        x,
+        y
+    ]);
     let ticket = tokio::task::spawn_blocking(move || TOUCH.call::<u64>(request)).await??;
     require_access()?;
     ensure!(!cancelled(), "Cancelled by user");
@@ -272,20 +292,48 @@ pub async fn independent_tap(
 /// ticket. The caller must verify the live score and the centered BGRA crop
 /// (144x144) immediately before each commit, including the first contact.
 pub async fn independent_score_tap(
-    window: &buadive_uia::WindowInfo, x: i32, y: i32, address: &str,
+    window: &buadive_uia::WindowInfo,
+    x: i32,
+    y: i32,
+    address: &str,
     wait_for_change: Option<u64>,
     confirm: impl FnOnce(u64, &[u8]) -> Result<bool>,
 ) -> Result<(String, bool)> {
     let r = window.rect;
-    let radius = 180.min(x - r.left).min(r.right - x).min(y - r.top).min(r.bottom - y);
-    ensure!(window.hwnd != 0 && window.is_foreground && !buadive_uia::is_self_window(window)
-        && radius >= 96, "Game target outside the active window");
-    require_access()?;
-    let request = json!(["prepare", window.hwnd, window.title,
-        [r.left, r.top, r.width(), r.height()], x, y, address, wait_for_change]);
-    let capture = move || crate::screenshot::capture_scaled_bgra(
-        None, x - radius, y - radius, radius * 2, radius * 2, 144, 144,
+    let radius = 180
+        .min(x - r.left)
+        .min(r.right - x)
+        .min(y - r.top)
+        .min(r.bottom - y);
+    ensure!(
+        window.hwnd != 0
+            && window.is_foreground
+            && !buadive_uia::is_self_window(window)
+            && radius >= 96,
+        "Game target outside the active window"
     );
+    require_access()?;
+    let request = json!([
+        "prepare",
+        window.hwnd,
+        window.title,
+        [r.left, r.top, r.width(), r.height()],
+        x,
+        y,
+        address,
+        wait_for_change
+    ]);
+    let capture = move || {
+        crate::screenshot::capture_scaled_bgra(
+            None,
+            x - radius,
+            y - radius,
+            radius * 2,
+            radius * 2,
+            144,
+            144,
+        )
+    };
     for attempt in 0..2 {
         // Overlap compositor checks with the small visual crop during a burst.
         // On first use wait for hotplug, and on an idle score skip capture.
@@ -293,14 +341,19 @@ pub async fn independent_score_tap(
         let start = Instant::now();
         let image = parallel.then(|| tokio::task::spawn_blocking(capture));
         let req = request.clone();
-        let (ticket, pinned, score) = tokio::task::spawn_blocking(move ||
-            TOUCH.call::<(u64, String, u64)>(req)).await??;
+        let (ticket, pinned, score) =
+            tokio::task::spawn_blocking(move || TOUCH.call::<(u64, String, u64)>(req)).await??;
         if ticket == 0 {
-            ensure!(!confirm(score, &[])?, "No contact authorized during score poll");
+            ensure!(
+                !confirm(score, &[])?,
+                "No contact authorized during score poll"
+            );
             return Ok((pinned, false));
         }
         let since = if parallel { start } else { Instant::now() };
-        let pixels = image.unwrap_or_else(|| tokio::task::spawn_blocking(capture)).await??;
+        let pixels = image
+            .unwrap_or_else(|| tokio::task::spawn_blocking(capture))
+            .await??;
         // A slow frame must never queue a late tap. Revalidate once before
         // asking for permission. Never retry a commit, even if delivery fails.
         if since.elapsed() >= Duration::from_millis(105) {
@@ -500,6 +553,39 @@ pub fn mouse_drag_drop_tracked(
     drop(held);
     pause(45);
     Ok(())
+}
+
+/// Multi-item drag-and-drop without clipboard: Ctrl+clicks items 2..N, then drags the selection.
+pub fn mouse_multi_drag_drop_tracked(
+    src_hwnd: isize,
+    points: &[(i32, i32)],
+    dst_hwnd: Option<isize>,
+    tx: i32,
+    ty: i32,
+    cursor: Option<&crate::CursorAnimator>,
+) -> Result<()> {
+    let Some(&(first_x, first_y)) = points.first() else {
+        anyhow::bail!("drag_drop requires at least one source item");
+    };
+    if points.len() == 1 {
+        return mouse_drag_drop_tracked(src_hwnd, first_x, first_y, dst_hwnd, tx, ty, cursor);
+    }
+    check_target(src_hwnd, first_x, first_y)?;
+    focus_if_given(src_hwnd)?;
+    let ctrl_keys = parse_keys("ctrl")?;
+    mouse_click(src_hwnd, first_x, first_y, false, false)?;
+    pause(40);
+    for &(px, py) in &points[1..] {
+        check_target(src_hwnd, px, py)?;
+        move_to(px, py)?;
+        pause(10);
+        let held = Held::press(MouseButton::Left, px, py, ctrl_keys.clone())?;
+        pause(20);
+        drop(held);
+        pause(35);
+    }
+    let &(drag_x, drag_y) = points.first().unwrap();
+    mouse_drag_drop_tracked(src_hwnd, drag_x, drag_y, dst_hwnd, tx, ty, cursor)
 }
 
 pub fn draw_paced(

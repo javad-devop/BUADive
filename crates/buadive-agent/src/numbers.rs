@@ -1,7 +1,7 @@
 //! Dive 3 Phase 3 zero-LLM `"Show numbers"` / `"Click number 7"` voice command engine
 //! (inspired by OpenDive `numbers.js`). Executes numbered control clicks in <20 ms locally.
 
-use buadive_cursor::{SomCandidate, MAX_SOM_BADGES};
+use buadive_cursor::{MAX_SOM_BADGES, SomCandidate};
 use buadive_uia::UiSnapshot;
 use parking_lot::Mutex;
 use std::time::{Duration, Instant};
@@ -54,7 +54,10 @@ fn parse_number_token(raw: &str) -> Option<usize> {
     }
     let tens = [("twenty", 20usize), ("thirty", 30), ("forty", 40)];
     let parts: Vec<&str> = clean.split_whitespace().collect();
-    if let Some((_, t)) = tens.iter().find(|(w, _)| Some(*w) == parts.first().copied()) {
+    if let Some((_, t)) = tens
+        .iter()
+        .find(|(w, _)| Some(*w) == parts.first().copied())
+    {
         let total = match parts.len() {
             1 => *t,
             2 => {
@@ -80,7 +83,10 @@ pub fn parse_number_command(input: &str, overlay_active: bool) -> Option<NumberV
         .to_ascii_lowercase();
     let text = text.strip_prefix("please ").unwrap_or(&text).trim();
 
-    if matches!(text, "show numbers" | "show the numbers" | "number controls") {
+    if matches!(
+        text,
+        "show numbers" | "show the numbers" | "number controls"
+    ) {
         return Some(NumberVoiceCommand::Show);
     }
     if matches!(text, "hide numbers" | "hide the numbers" | "clear numbers") {
@@ -177,15 +183,39 @@ mod tests {
 
     #[test]
     fn parses_digits_words_and_rejects_out_of_range_numbers() {
-        assert_eq!(parse_number_command("Show numbers.", false), Some(NumberVoiceCommand::Show));
-        assert_eq!(parse_number_command("Hide the numbers", true), Some(NumberVoiceCommand::Hide));
-        assert_eq!(parse_number_command("Click number 7", false), Some(NumberVoiceCommand::Click(7)));
-        assert_eq!(parse_number_command("Click number twenty-three", false), Some(NumberVoiceCommand::Click(23)));
-        assert_eq!(parse_number_command("Click seven", true), Some(NumberVoiceCommand::Click(7)));
-        assert_eq!(parse_number_command("Click #48", false), Some(NumberVoiceCommand::Click(48)));
+        assert_eq!(
+            parse_number_command("Show numbers.", false),
+            Some(NumberVoiceCommand::Show)
+        );
+        assert_eq!(
+            parse_number_command("Hide the numbers", true),
+            Some(NumberVoiceCommand::Hide)
+        );
+        assert_eq!(
+            parse_number_command("Click number 7", false),
+            Some(NumberVoiceCommand::Click(7))
+        );
+        assert_eq!(
+            parse_number_command("Click number twenty-three", false),
+            Some(NumberVoiceCommand::Click(23))
+        );
+        assert_eq!(
+            parse_number_command("Click seven", true),
+            Some(NumberVoiceCommand::Click(7))
+        );
+        assert_eq!(
+            parse_number_command("Click #48", false),
+            Some(NumberVoiceCommand::Click(48))
+        );
         // Out of range (0 or >48) -> Invalid, never guessed
-        assert_eq!(parse_number_command("Click number 0", true), Some(NumberVoiceCommand::Invalid));
-        assert_eq!(parse_number_command("Click number 99", true), Some(NumberVoiceCommand::Invalid));
+        assert_eq!(
+            parse_number_command("Click number 0", true),
+            Some(NumberVoiceCommand::Invalid)
+        );
+        assert_eq!(
+            parse_number_command("Click number 99", true),
+            Some(NumberVoiceCommand::Invalid)
+        );
         // Normal speech when inactive stays None
         assert_eq!(parse_number_command("Click Save", false), None);
     }

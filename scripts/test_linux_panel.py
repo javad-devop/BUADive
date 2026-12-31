@@ -1,3 +1,4 @@
+# not Bend: upstream GTK integration test for the Linux panel worker.
 """Run under a disposable nested Hyprland with no other bars."""
 import json
 from pathlib import Path
@@ -34,6 +35,13 @@ def position():
                 return item["x"], item["y"]
 
 
+def notch_size():
+    for monitor in query("layers").values():
+        for item in monitor["levels"]["3"]:
+            if item["namespace"] == "buadive":
+                return item["w"], item["h"]
+
+
 def check():
     bar = Gtk.Window()
     layer.init_for_window(bar)
@@ -54,6 +62,18 @@ def check():
                 worker.stdin.flush()
                 wait_for(position, (x, y))
                 print("PASS", x, y)
+        finally:
+            worker.terminate()
+    # Frames from the previous monitor can arrive after a scale change. Use the
+    # scale attached to each frame, including odd pixel sizes during animation.
+    with subprocess.Popen([sys.executable, "-I", "-u", str(panel), "Test", "notch"],
+                          stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as worker:
+        try:
+            for w, h, scale, expected in [(332, 52, 2, (166, 26)), (180, 28, 1, (180, 28)),
+                                          (331, 51, 2, (166, 26))]:
+                worker.stdin.write(f"0 0 {w} {h} 1 {scale}\n".encode() + b"\xff" * (w * h * 4))
+                worker.stdin.flush()
+                wait_for(notch_size, expected)
         finally:
             worker.terminate()
 

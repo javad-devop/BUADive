@@ -4,7 +4,7 @@
 //! launches in <25ms mid-sentence while the user is still speaking!
 use buadive_cursor::AppCatalog;
 use buadive_uia::UiSnapshot;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LocalLaunch {
@@ -18,6 +18,12 @@ pub struct LocalLaunch {
 fn command(goal: &str) -> String {
     if let Some(english) = buadive_core::russian::command(goal)
         .or_else(|| buadive_core::arabic::command(goal))
+        .or_else(|| buadive_core::bengali::command(goal))
+        .or_else(|| buadive_core::romanian::command(goal))
+        .or_else(|| buadive_core::french::command(goal))
+        .or_else(|| buadive_core::chinese::command(goal))
+        // Only acts when an installed program has this name.
+        .or_else(|| buadive_core::french::program_name(goal).map(|name| format!("open {name}")))
     {
         return english;
     }
@@ -110,8 +116,13 @@ fn known_site_url(name: &str) -> Option<&'static str> {
         "gemini" => Some("https://gemini.google.com/"),
         "github" | "git hub" => Some("https://github.com/"),
         "google" => Some("https://www.google.com/"),
-        "excalidraw" | "xcalidraw" | "xkly draw" | "x carry draw" | "x-carry draw"
-        | "excaliber draw" | "excalibur draw" => Some("https://excalidraw.com/"),
+        "excalidraw" | "xcalidraw" | "xcalydraw" | "xkly draw" | "x carry draw"
+        | "x-carry draw" | "excaliber draw" | "excalibur draw" | "excalibur" | "excaliber" => {
+            Some("https://excalidraw.com/")
+        }
+        "2048" | "2048 game" | "twenty forty eight" | "twenty forty eight game" => {
+            Some("https://play2048.co/")
+        }
         "figma" => Some("https://www.figma.com/"),
         "krea" | "krea ai" => Some("https://www.krea.ai/"),
         "reddit" => Some("https://www.reddit.com/"),
@@ -124,6 +135,8 @@ fn known_site_url(name: &str) -> Option<&'static str> {
         "instagram" => Some("https://www.instagram.com/"),
         "amazon" => Some("https://www.amazon.com/"),
         "wikipedia" => Some("https://www.wikipedia.org/"),
+        "facebook" => Some("https://www.facebook.com/"),
+        "tiktok" | "tik tok" => Some("https://www.tiktok.com/"),
         "google drive" | "drive" => Some("https://drive.google.com/"),
         "google calendar" | "calendar" => Some("https://calendar.google.com/"),
         "google maps" | "maps" => Some("https://maps.google.com/"),
@@ -163,7 +176,10 @@ fn is_self_app_alias(name: &str) -> bool {
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
         .collect();
-    matches!(compact.as_str(), "buadive" | "buadiveexe" | "buadivecomputer")
+    matches!(
+        compact.as_str(),
+        "buadive" | "buadiveexe" | "buadivecomputer"
+    )
 }
 
 /// Instant target-return / tab-switch resolver for `"go back to whatsapp"`, `"return to youtube"`,
@@ -237,7 +253,10 @@ fn switch_target_action(
         target,
         "browser" | "my browser" | "the browser" | "web browser"
     ) {
-        return Some(("window_control", json!({"action": "focus", "title": "browser"})));
+        return Some((
+            "window_control",
+            json!({"action": "focus", "title": "browser"}),
+        ));
     }
     for leading in ["the ", "my "] {
         if let Some(stripped) = target.strip_prefix(leading) {
@@ -289,6 +308,22 @@ fn switch_target_action(
     if !is_final && site_url.is_none() && desktop_app.is_none() && catalog_app.is_none() {
         return None;
     }
+    // Never fire a blind literal `switch_tab("profile on github")` for compound sub-page targets
+    // when it doesn't map directly to a known site/app — let Cloud LLM resolve the exact tab/URL!
+    if site_url.is_none()
+        && desktop_app.is_none()
+        && catalog_app.is_none()
+        && (target.contains(" on ")
+            || target.contains(" in ")
+            || target.contains(" of ")
+            || target.contains("profile")
+            || target.contains("repo")
+            || target.contains("issues")
+            || target.contains("channel")
+            || target.contains("video"))
+    {
+        return None;
+    }
 
     let mut payload = serde_json::Map::new();
     payload.insert("target".into(), json!(target));
@@ -331,7 +366,9 @@ pub fn launch_with_catalog_state(
     // CRITICAL: instant browser nav hotkeys ("go back" -> alt+left, "close tab" -> ctrl+w)
     // MUST ONLY fire on a finalized utterance! On a live partial ("Now go back."), the user may
     // still be saying "...to WhatsApp", so firing alt+left mid-sentence breaks the current tab!
-    if let Some(action) = instant_scroll(&cmd).or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten()) {
+    if let Some(action) =
+        instant_scroll(&cmd).or_else(|| is_final.then(|| instant_nav_hotkey(&cmd)).flatten())
+    {
         return Some(action);
     }
     // Finalized bare well-known site/app utterance (e.g. user says "LinkedIn." or "Excalidraw."
@@ -344,6 +381,7 @@ pub fn launch_with_catalog_state(
             return Some(("open_app", json!({"app": app})));
         }
     }
+    let is_go_to = cmd.starts_with("go to ");
     let name = cmd
         .strip_prefix("open ")
         .or_else(|| cmd.strip_prefix("go to "))
@@ -367,10 +405,17 @@ pub fn launch_with_catalog_state(
         " here",
     ]
     .iter()
-    .find_map(|sfx| name.strip_suffix(sfx).map(|s| (s.trim(), sfx.contains("browser"))))
+    .find_map(|sfx| {
+        name.strip_suffix(sfx)
+            .map(|s| (s.trim(), sfx.contains("browser")))
+    })
     .unwrap_or((name, false));
     match name {
         "youtube" | "you tube" => Some(("open_url", json!({"url":"https://www.youtube.com/"}))),
+        "google docs" | "docs" | "google doc" | "a google doc" if is_go_to => Some((
+            "switch_tab",
+            json!({"target": "google docs", "fallback_url": "https://docs.new"}),
+        )),
         "google docs" | "docs" | "google doc" | "a google doc" | "new doc" | "new google doc"
         | "a new doc" | "a new google doc" | "blank doc" | "blank google doc" => {
             Some(("open_url", json!({"url":"https://docs.new"})))
@@ -392,9 +437,12 @@ pub fn launch_with_catalog_state(
         "gemini" => Some(("open_url", json!({"url":"https://gemini.google.com/"}))),
         "github" => Some(("open_url", json!({"url":"https://github.com/"}))),
         "google" => Some(("open_url", json!({"url":"https://www.google.com/"}))),
-        "excalidraw" | "xcalidraw" | "xkly draw" | "x carry draw" | "x-carry draw"
-        | "excaliber draw" | "excalibur draw" => {
+        "excalidraw" | "xcalidraw" | "xcalydraw" | "xkly draw" | "x carry draw"
+        | "x-carry draw" | "excaliber draw" | "excalibur draw" | "excalibur" | "excaliber" => {
             Some(("open_url", json!({"url":"https://excalidraw.com/"})))
+        }
+        "2048" | "2048 game" | "twenty forty eight" | "twenty forty eight game" => {
+            Some(("open_url", json!({"url":"https://play2048.co/"})))
         }
         "figma" => Some(("open_url", json!({"url":"https://www.figma.com/"}))),
         "krea" | "krea ai" => Some(("open_url", json!({"url":"https://www.krea.ai/"}))),
@@ -408,23 +456,33 @@ pub fn launch_with_catalog_state(
         "instagram" => Some(("open_url", json!({"url":"https://www.instagram.com/"}))),
         "amazon" => Some(("open_url", json!({"url":"https://www.amazon.com/"}))),
         "wikipedia" => Some(("open_url", json!({"url":"https://www.wikipedia.org/"}))),
+        "facebook" => Some(("open_url", json!({"url":"https://www.facebook.com/"}))),
+        "tiktok" | "tik tok" => Some(("open_url", json!({"url":"https://www.tiktok.com/"}))),
         "google drive" | "drive" => Some(("open_url", json!({"url":"https://drive.google.com/"}))),
-        "google calendar" | "calendar" => Some(("open_url", json!({"url":"https://calendar.google.com/"}))),
+        "google calendar" | "calendar" => {
+            Some(("open_url", json!({"url":"https://calendar.google.com/"})))
+        }
         "google maps" | "maps" => Some(("open_url", json!({"url":"https://maps.google.com/"}))),
-        "browser" | "my browser" | "the browser" | "web browser" => {
-            Some(("window_control", json!({"action":"focus","title":"browser"})))
-        }
+        "browser" | "my browser" | "the browser" | "web browser" => Some((
+            "window_control",
+            json!({"action":"focus","title":"browser"}),
+        )),
         "dia" | "dia browser" => Some(("open_app", json!({"app":"Dia"}))),
-        "chess" | "chess.com" | "chess dot com" => Some(("open_url", json!({"url":"https://www.chess.com/"}))),
-        "tic tac toe" | "tic-tac-toe" | "tictactoe" => {
-            Some(("open_url", json!({"url":"https://www.google.com/search?q=tic+tac+toe"})))
+        "chess" | "chess.com" | "chess dot com" => {
+            Some(("open_url", json!({"url":"https://www.chess.com/"})))
         }
+        "tic tac toe" | "tic-tac-toe" | "tictactoe" => Some((
+            "open_url",
+            json!({"url":"https://www.google.com/search?q=tic+tac+toe"}),
+        )),
         "krillion" | "krillian" | "krilion" | "krilian" | "grillian" | "guralian" | "crillion"
         | "krillion game" => Some(("open_url", json!({"url":"https://krillion.io/"}))),
         "downloads" | "my downloads" | "downloads folder" | "file explorer downloads" => {
             Some(("open_path", json!({"path":"Downloads"})))
         }
-        "desktop" | "my desktop" | "desktop folder" => Some(("open_path", json!({"path":"Desktop"}))),
+        "desktop" | "my desktop" | "desktop folder" => {
+            Some(("open_path", json!({"path":"Desktop"})))
+        }
         "documents" | "my documents" | "documents folder" => {
             Some(("open_path", json!({"path":"Documents"})))
         }
@@ -433,7 +491,9 @@ pub fn launch_with_catalog_state(
         }
         "videos" | "my videos" | "videos folder" => Some(("open_path", json!({"path":"Videos"}))),
         "music" | "my music" | "music folder" => Some(("open_path", json!({"path":"Music"}))),
-        "file explorer" | "my file explorer" | "files" => Some(("open_app", json!({"app":"explorer"}))),
+        "file explorer" | "my file explorer" | "files" => {
+            Some(("open_app", json!({"app":"explorer"})))
+        }
         "calculator" | "calc" | "notepad" | "spotify" | "discord" | "explorer" | "settings"
         | "paint" | "ms paint" | "microsoft paint" | "blender" | "audacity" | "capcut"
         | "terminal" | "powershell" => {
@@ -446,9 +506,13 @@ pub fn launch_with_catalog_state(
         _ => {
             // Direct bare domain like "excalidraw.com", "krea.ai", "rust-lang.org"
             if !name.contains(char::is_whitespace)
-                && [".com", ".ai", ".io", ".org", ".dev", ".app", ".net", ".co", ".gg", ".tv", ".so"]
-                    .iter()
-                    .any(|tld| name.ends_with(tld) && name.len() > tld.len() + 1)
+                && [
+                    ".com", ".ai", ".io", ".org", ".dev", ".app", ".net", ".co", ".gg", ".tv",
+                    ".so", ".ci", ".fr", ".be", ".ch", ".ca", ".sn", ".cm", ".ma", ".tn", ".ro",
+                    ".id", ".eu",
+                ]
+                .iter()
+                .any(|tld| name.ends_with(tld) && name.len() > tld.len() + 1)
             {
                 return Some(("open_url", json!({"url": format!("https://{name}")})));
             }
@@ -488,13 +552,19 @@ pub fn launch_with_catalog_state(
 pub(crate) fn is_scroll_command(text: &str) -> bool {
     let cmd = command(text);
     matches!(instant_scroll(&cmd), Some(("scroll", _)))
-        || matches!(cmd.as_str(), "more down" | "more up" | "further down" | "further up")
+        || matches!(
+            cmd.as_str(),
+            "more down" | "more up" | "further down" | "further up"
+        )
 }
 
 fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
     // A corrective "no" only qualifies a positive wheel command. Never strip negation generally.
-    let cmd = original.strip_prefix("no, ").or_else(|| original.strip_prefix("no "))
-        .filter(|s| s.starts_with("scroll ")).unwrap_or(original);
+    let cmd = original
+        .strip_prefix("no, ")
+        .or_else(|| original.strip_prefix("no "))
+        .filter(|s| s.starts_with("scroll "))
+        .unwrap_or(original);
     let normalized = cmd.strip_prefix("keep ").unwrap_or(cmd).trim();
     match normalized {
         "page down" | "go down a page" => return Some(("hotkey", json!({"keys": "pagedown"}))),
@@ -505,23 +575,45 @@ fn instant_scroll(original: &str) -> Option<(&'static str, Value)> {
         "go to bottom" | "go to the bottom" | "scroll to bottom" | "scroll to the bottom" => {
             return Some(("hotkey", json!({"keys": "end"})));
         }
+        "a little up" | "a bit up" | "slightly up" | "little bit up" => {
+            return Some(("scroll", json!({"direction": "up", "amount": 2})));
+        }
+        "a little down" | "a bit down" | "slightly down" | "little bit down" => {
+            return Some(("scroll", json!({"direction": "down", "amount": 2})));
+        }
         _ => {}
     }
     let rest = normalized.strip_prefix("scroll ")?.trim();
-    for noun in [" this list", " the list", " this menu", " this dropdown", " this panel", " the panel"] {
+    for noun in [
+        " this list",
+        " the list",
+        " this menu",
+        " this dropdown",
+        " this panel",
+        " the panel",
+    ] {
         if let Some(dir @ ("up" | "down")) = rest.strip_suffix(noun) {
-            return Some(("scroll", json!({"direction":dir, "amount":7, "require_panel":true})));
+            return Some((
+                "scroll",
+                json!({"direction":dir, "amount":3, "require_panel":true}),
+            ));
         }
     }
     let (dir, amount) = match rest {
-        "down" | "down more" | "more down" | "further down" | "more" => ("down", 7),
-        "down a bit" | "down a little" | "down slightly" | "slightly down" | "a bit down" | "a little down" => ("down", 4),
-        "down a lot" | "way down" | "all the way down" | "to bottom" | "to the bottom" => ("down", 12),
-        "up" | "back up" | "up more" | "more up" | "further up" => ("up", 7),
-        "up a bit" | "up a little" | "up slightly" | "slightly up" | "a bit up" | "a little up" | "back up a bit" | "back up a little" => ("up", 4),
-        "up a lot" | "way up" | "all the way up" | "back up a lot" | "to top" | "to the top" => ("up", 12),
-        "left" | "more left" | "left more" => ("left", 6),
-        "right" | "more right" | "right more" => ("right", 6),
+        "down" | "down more" | "more down" | "further down" | "more" => ("down", 3),
+        "down a bit" | "down a little" | "down slightly" | "slightly down" | "a bit down"
+        | "a little down" => ("down", 2),
+        "down a lot" | "way down" | "all the way down" | "to bottom" | "to the bottom" => {
+            ("down", 6)
+        }
+        "up" | "back up" | "up more" | "more up" | "further up" => ("up", 3),
+        "up a bit" | "up a little" | "up slightly" | "slightly up" | "a bit up" | "a little up"
+        | "back up a bit" | "back up a little" => ("up", 2),
+        "up a lot" | "way up" | "all the way up" | "back up a lot" | "to top" | "to the top" => {
+            ("up", 6)
+        }
+        "left" | "more left" | "left more" => ("left", 3),
+        "right" | "more right" | "right more" => ("right", 3),
         _ => return None,
     };
     Some(("scroll", json!({"direction": dir, "amount": amount})))
@@ -541,7 +633,14 @@ const FORWARD: &str = "alt+right";
 const REDO: &str = "ctrl+y";
 
 fn key(letter: &str) -> String {
-    format!("{}+{letter}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
+    format!(
+        "{}+{letter}",
+        if cfg!(target_os = "macos") {
+            "cmd"
+        } else {
+            "ctrl"
+        }
+    )
 }
 
 /// Instant <20ms local fast-path for standard browser/desktop navigation, editing, zoom,
@@ -550,11 +649,12 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
     match cmd {
         "go back" | "navigate back" => Some(("hotkey", json!({"keys": BACK}))),
         "go forward" | "navigate forward" => Some(("hotkey", json!({"keys": FORWARD}))),
-        "refresh" | "reload" | "refresh page" | "reload page" | "refresh this page" | "reload this page" => {
-            Some(("hotkey", json!({"keys": key("r")})))
-        }
+        "refresh" | "reload" | "refresh page" | "reload page" | "refresh this page"
+        | "reload this page" => Some(("hotkey", json!({"keys": key("r")}))),
         "close tab" | "close this tab" => Some(("hotkey", json!({"keys": key("w")}))),
-        "new tab" | "open new tab" | "open a new tab" => Some(("hotkey", json!({"keys": key("t")}))),
+        "new tab" | "open new tab" | "open a new tab" => {
+            Some(("hotkey", json!({"keys": key("t")})))
+        }
         "next tab" | "switch to next tab" => Some(("hotkey", json!({"keys": "ctrl+tab"}))),
         "previous tab" | "prev tab" | "last tab" | "switch to previous tab" => {
             Some(("hotkey", json!({"keys": "ctrl+shift+tab"})))
@@ -562,19 +662,31 @@ fn instant_nav_hotkey(cmd: &str) -> Option<(&'static str, Value)> {
         "reopen tab" | "reopen closed tab" | "reopen last tab" => {
             Some(("hotkey", json!({"keys": key("shift+t")})))
         }
-        "undo" | "undo that" | "undo last" | "undo it" => Some(("hotkey", json!({"keys": key("z")}))),
+        "undo" | "undo that" | "undo last" | "undo it" => {
+            Some(("hotkey", json!({"keys": key("z")})))
+        }
         "redo" | "redo that" | "redo it" => Some(("hotkey", json!({"keys": REDO}))),
-        "copy" | "copy that" | "copy this" | "copy it" => Some(("hotkey", json!({"keys": key("c")}))),
-        "paste" | "paste it" | "paste that" | "paste here" => Some(("hotkey", json!({"keys": key("v")}))),
+        "copy" | "copy that" | "copy this" | "copy it" => {
+            Some(("hotkey", json!({"keys": key("c")})))
+        }
+        "paste" | "paste it" | "paste that" | "paste here" => {
+            Some(("hotkey", json!({"keys": key("v")})))
+        }
         "cut" | "cut that" | "cut this" => Some(("hotkey", json!({"keys": key("x")}))),
         "select all" | "select everything" => Some(("hotkey", json!({"keys": key("a")}))),
-        "save" | "save this" | "save file" | "save it" => Some(("hotkey", json!({"keys": key("s")}))),
+        "save" | "save this" | "save file" | "save it" => {
+            Some(("hotkey", json!({"keys": key("s")})))
+        }
         "zoom in" | "zoom in a bit" => Some(("hotkey", json!({"keys": key("+")}))),
         "zoom out" | "zoom out a bit" => Some(("hotkey", json!({"keys": key("-")}))),
         "reset zoom" | "actual size" => Some(("hotkey", json!({"keys": key("0")}))),
         "find on page" | "open find" => Some(("hotkey", json!({"keys": key("f")}))),
-        "press enter" | "hit enter" => Some(("hotkey", json!({"keys": "enter"}))),
-        "press escape" | "hit escape" | "deselect" => Some(("hotkey", json!({"keys": "escape"}))),
+        "press enter" | "hit enter" | "click enter" | "press return" | "hit return" => {
+            Some(("hotkey", json!({"keys": "enter"})))
+        }
+        "press escape" | "hit escape" | "click escape" | "deselect" => {
+            Some(("hotkey", json!({"keys": "escape"})))
+        }
         "volume up" | "turn up the volume" | "turn volume up" | "louder" => {
             Some(("hotkey", json!({"keys": "volume_up"})))
         }
@@ -656,7 +768,12 @@ fn youtube_search_launch(goal: &str, is_final: bool) -> Option<LocalLaunch> {
         .trim_start_matches("a ")
         .trim_start_matches("the ")
         .trim();
-    if clean.len() < 2 || matches!(clean, "video" | "videos" | "music" | "something" | "this" | "that" | "it") {
+    if clean.len() < 2
+        || matches!(
+            clean,
+            "video" | "videos" | "music" | "something" | "this" | "that" | "it"
+        )
+    {
         return None;
     }
 
@@ -767,8 +884,45 @@ fn direct_folder_or_web_search(goal: &str, is_final: bool) -> Option<LocalLaunch
         }
     }
     if is_final {
-        let google_q = cmd
-            .strip_prefix("google ")
+        let bare_google_q = cmd.strip_prefix("google ").filter(|rest| {
+            // Never hijack Google product names ("Google Docs, which he opened", "Google Drive",
+            // "Google Sheets", "Google Chrome") as a literal `google.com/search?q=docs...`!
+            let first_word = rest
+                .trim_start()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap_or("");
+            !matches!(
+                first_word,
+                "docs"
+                    | "doc"
+                    | "sheets"
+                    | "sheet"
+                    | "slides"
+                    | "slide"
+                    | "drive"
+                    | "calendar"
+                    | "maps"
+                    | "mail"
+                    | "chrome"
+                    | "meet"
+                    | "photos"
+                    | "translate"
+                    | "keep"
+                    | "classroom"
+                    | "cloud"
+                    | "forms"
+                    | "gemini"
+                    | "earth"
+                    | "finance"
+                    | "flights"
+                    | "news"
+                    | "scholar"
+                    | "workspace"
+                    | "account"
+            )
+        });
+        let google_q = bare_google_q
             .or_else(|| cmd.strip_prefix("search google for "))
             .or_else(|| cmd.strip_prefix("search on google for "))
             .or_else(|| {
@@ -792,13 +946,21 @@ fn direct_folder_or_web_search(goal: &str, is_final: bool) -> Option<LocalLaunch
 /// Dispatches unambiguous launches immediately — including mid-sentence prefixes like
 /// "open google docs and", "open calculator and", or "open blender, delete the cube"
 /// so the browser or desktop app opens in <25ms WHILE the user keeps speaking!
-pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>) -> Option<LocalLaunch> {
+pub fn early_launch(
+    input: &buadive_core::SteerEvent,
+    apps: Option<&AppCatalog>,
+) -> Option<LocalLaunch> {
     #[cfg(target_os = "linux")]
-    if !input.is_final && input.source == buadive_core::SteerSource::VoicePartial
+    if !input.is_final
+        && input.source == buadive_core::SteerSource::VoicePartial
         && input.signal == buadive_core::SteerSignal::DirectLocal
         && let Some(args) = absolute_workspace(&input.text)
     {
-        return Some(LocalLaunch { tool: "window_control", args, has_trailing_clause: true });
+        return Some(LocalLaunch {
+            tool: "window_control",
+            args,
+            has_trailing_clause: true,
+        });
     }
     if let Some(special) = direct_folder_or_web_search(&input.text, input.is_final) {
         return Some(special);
@@ -821,8 +983,29 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
 
     // 1. Trailing conjunction (works even on a paused partial like "Open Calculator and")
     for suffix in [
-        " and", " then", " а потом", " и потом", " и", " потом", " затем", " وبعدين",
-        " وبعد ذلك", " ثم", " و", ",", "،",
+        " and",
+        " then",
+        " а потом",
+        " и потом",
+        " и",
+        " потом",
+        " затем",
+        " وبعدين",
+        " وبعد ذلك",
+        " ثم",
+        " و",
+        " și apoi",
+        " si apoi",
+        " și",
+        " si",
+        " apoi",
+        " et puis",
+        " et ensuite",
+        " et",
+        " puis",
+        " ensuite",
+        ",",
+        "،",
     ] {
         if let Some(head) = low.strip_suffix(suffix) {
             let head_raw = &raw[..head.len()];
@@ -839,16 +1022,39 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
     }
     // 2. Multi-clause sentence: "open google docs and type what's up" / "go back to whatsapp and message saim"
     for sep in [
-        " and ", " then ", " а потом ", " и потом ", " и ", " потом ", " затем ", " وبعدين ",
-        " وبعد ذلك ", " ثم ", " و ", ", ", "، ",
+        " and ",
+        " then ",
+        " а потом ",
+        " и потом ",
+        " и ",
+        " потом ",
+        " затем ",
+        " وبعدين ",
+        " وبعد ذلك ",
+        " ثم ",
+        " و ",
+        " și apoi ",
+        " si apoi ",
+        " și ",
+        " si ",
+        " apoi ",
+        " et puis ",
+        " et ensuite ",
+        " et ",
+        " puis ",
+        " ensuite ",
+        ", ",
+        "، ",
     ] {
         if let Some(pos) = low.find(sep) {
             let head_raw = &raw[..pos];
             let tail = &raw[pos + sep.len()..];
             if !tail.trim().is_empty() {
-                if let Some((tool, args)) =
-                    launch_with_catalog_state(head_raw.trim_end_matches([',', '،']), input.is_final, apps)
-                {
+                if let Some((tool, args)) = launch_with_catalog_state(
+                    head_raw.trim_end_matches([',', '،']),
+                    input.is_final,
+                    apps,
+                ) {
                     return Some(LocalLaunch {
                         tool,
                         args,
@@ -864,19 +1070,65 @@ pub fn early_launch(input: &buadive_core::SteerEvent, apps: Option<&AppCatalog>)
 /// Location questions point to an existing control or text. Preserve filenames and punctuation.
 pub(crate) fn location_query(goal: &str) -> Option<String> {
     let cmd = command(goal);
-    let mut q = ["point where ", "point out where ", "show me where ", "show where ", "where exactly is ", "where is ",
-        "where's ", "where’s ", "where can i find ", "where does it say ", "point out ",
-        "point to ", "highlight ", "locate ", "find on screen "]
-        .iter().find_map(|prefix| cmd.strip_prefix(prefix))?.trim();
-    for suffix in [" please", " on my screen", " on the screen", " on this page", " on screen",
-        " written", " located", " shown", " is", " appears"] {
+    let mut q = [
+        "point where ",
+        "point out where ",
+        "show me where ",
+        "show where ",
+        "where exactly is ",
+        "where is ",
+        "where's ",
+        "where’s ",
+        "where can i find ",
+        "where does it say ",
+        "point out ",
+        "point to ",
+        "highlight ",
+        "locate ",
+        "find on screen ",
+    ]
+    .iter()
+    .find_map(|prefix| cmd.strip_prefix(prefix))?
+    .trim();
+    for suffix in [
+        " please",
+        " on my screen",
+        " on the screen",
+        " on this page",
+        " on screen",
+        " written",
+        " located",
+        " shown",
+        " is",
+        " appears",
+    ] {
         q = q.strip_suffix(suffix).unwrap_or(q).trim();
     }
-    for prefix in ["is ", "it says ", "it reads ", "i can find ", "i can see ", "the ", "number of ", "file named ",
-        "file called ", "file ", "words ", "word ", "phrase ", "text "] {
+    for prefix in [
+        "is ",
+        "it says ",
+        "it reads ",
+        "i can find ",
+        "i can see ",
+        "the ",
+        "number of ",
+        "file named ",
+        "file called ",
+        "file ",
+        "words ",
+        "word ",
+        "phrase ",
+        "text ",
+    ] {
         q = q.strip_prefix(prefix).unwrap_or(q).trim();
     }
-    for suffix in [" on this repo", " on this repository", " file", " button", " link"] {
+    for suffix in [
+        " on this repo",
+        " on this repository",
+        " file",
+        " button",
+        " link",
+    ] {
         q = q.strip_suffix(suffix).unwrap_or(q).trim();
     }
     let q = q.trim_matches(['"', '\'', '“', '”', '‘', '’']).trim();
@@ -893,8 +1145,13 @@ fn contains_phrase(text: &str, q: &str) -> bool {
 
 pub(crate) fn point_out(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
     let q = location_query(goal)?;
-    let repo_stars = q == "stars" && snap.nodes.iter().any(|n| n.role == "doc"
-        && n.value.as_deref().is_some_and(|v| v.starts_with("https://github.com/")));
+    let repo_stars = q == "stars"
+        && snap.nodes.iter().any(|n| {
+            n.role == "doc"
+                && n.value
+                    .as_deref()
+                    .is_some_and(|v| v.starts_with("https://github.com/"))
+        });
     let mut best = 0;
     let mut hit = None;
     for node in &snap.nodes {
@@ -902,8 +1159,13 @@ pub(crate) fn point_out(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
             continue;
         }
         let mut score = 0;
-        if repo_stars && node.role == "btn" && ["star ", "unstar "].iter()
-            .any(|p| node.name.to_ascii_lowercase().starts_with(p)) && node.name.contains('/') {
+        if repo_stars
+            && node.role == "btn"
+            && ["star ", "unstar "]
+                .iter()
+                .any(|p| node.name.to_ascii_lowercase().starts_with(p))
+            && node.name.contains('/')
+        {
             score = 3;
         }
         for field in [node.name.as_str(), node.value.as_deref().unwrap_or("")] {
@@ -927,7 +1189,9 @@ pub(crate) fn point_out(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
     let node = hit?;
     let label = if best == 2 && node.name.eq_ignore_ascii_case(&q) {
         node.name.as_str()
-    } else { &q };
+    } else {
+        &q
+    };
     Some(LocalLaunch {
         tool: "annotate_screen",
         args: json!({"id": node.id, "label": label, "arrow": false}),
@@ -946,13 +1210,13 @@ pub(crate) fn contextual_scroll_followup(
     let cmd = command(goal);
     let (dir, amount) = match cmd.as_str() {
         "more down" | "down more" | "further down" | "keep going down" | "keep scrolling down" => {
-            ("down", 6)
+            ("down", 3)
         }
-        "a bit more down" | "a little more down" | "slightly more down" => ("down", 4),
-        "more up" | "up more" | "further up" | "keep going up" | "keep scrolling up" => ("up", 6),
-        "a bit more up" | "a little more up" | "slightly more up" => ("up", 4),
+        "a bit more down" | "a little more down" | "slightly more down" => ("down", 2),
+        "more up" | "up more" | "further up" | "keep going up" | "keep scrolling up" => ("up", 3),
+        "a bit more up" | "a little more up" | "slightly more up" => ("up", 2),
         "more" | "scroll more" | "keep scrolling" | "a bit more" => {
-            (target.last_direction.as_str(), 5)
+            (target.last_direction.as_str(), 3)
         }
         _ => return None,
     };
@@ -974,13 +1238,18 @@ pub(crate) fn contextual_scroll_followup(
 /// with ZERO planner calls! Never matches consequential controls (`Sign out`, `Delete`, `Send`).
 pub(crate) fn competing_menu_scopes(goal: &str, snap: &UiSnapshot) -> bool {
     let has_competing = |candidate: &str| {
-        let Some(hit) = click_unique_menu_link(candidate, snap) else { return false };
+        let Some(hit) = click_unique_menu_link(candidate, snap) else {
+            return false;
+        };
         let label = hit.args["name"].as_str().unwrap_or("").to_lowercase();
-        !label.is_empty() && snap.nodes.iter().any(|n| {
-            n.is_enabled && !n.rect.is_empty() && matches!(n.role.as_str(), "link" | "btn" | "menu" | "tab")
-                && !n.name.eq_ignore_ascii_case(&label)
-                && contains_phrase(&n.name.to_lowercase(), &label)
-        })
+        !label.is_empty()
+            && snap.nodes.iter().any(|n| {
+                n.is_enabled
+                    && !n.rect.is_empty()
+                    && matches!(n.role.as_str(), "link" | "btn" | "menu" | "tab")
+                    && !n.name.eq_ignore_ascii_case(&label)
+                    && contains_phrase(&n.name.to_lowercase(), &label)
+            })
     };
     if has_competing(goal) {
         return true;
@@ -999,45 +1268,90 @@ pub(crate) fn competing_menu_scopes(goal: &str, snap: &UiSnapshot) -> bool {
 }
 
 pub(crate) fn navigation_reached(goal: &str, snap: &UiSnapshot) -> bool {
-    let Some(url) = snap.nodes.iter().find(|n| n.role == "doc").and_then(|n| n.value.as_deref()) else {
+    let Some(url) = snap
+        .nodes
+        .iter()
+        .find(|n| n.role == "doc")
+        .and_then(|n| n.value.as_deref())
+    else {
         return false;
     };
     let cmd = command(goal);
-    let path = url.split(['?', '#']).next().unwrap_or("").trim_end_matches('/');
+    let path = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
     if matches!(cmd.as_str(), "open youtube" | "go to youtube") {
         return matches!(path, "https://www.youtube.com" | "https://youtube.com");
     }
-    if matches!(cmd.as_str(), "go to my profile" | "click my profile" | "open my profile") {
+    if matches!(
+        cmd.as_str(),
+        "go to my profile" | "click my profile" | "open my profile"
+    ) {
         // Confirm profile layout as well as the single-component URL. Never infer
         // the current user's identity from a repository owner for dispatch.
-        return path.strip_prefix("https://github.com/").is_some_and(|s| !s.is_empty() && !s.contains('/'))
-            && snap.nodes.iter().any(|n| n.name.eq_ignore_ascii_case("Edit profile")
-                || n.name.eq_ignore_ascii_case("Drag to reorder"));
+        return path
+            .strip_prefix("https://github.com/")
+            .is_some_and(|s| !s.is_empty() && !s.contains('/'))
+            && snap.nodes.iter().any(|n| {
+                n.name.eq_ignore_ascii_case("Edit profile")
+                    || n.name.eq_ignore_ascii_case("Drag to reorder")
+            });
     }
-    latest_video_goal(&cmd) && path.starts_with("https://studio.youtube.com/video/")
+    latest_video_goal(&cmd)
+        && path.starts_with("https://studio.youtube.com/video/")
         && path.contains("/analytics")
 }
 
 fn latest_video_goal(cmd: &str) -> bool {
-    let Some(target) = cmd.strip_prefix("click ").or_else(|| cmd.strip_prefix("open "))
-        .or_else(|| cmd.strip_prefix("go to ")) else { return false };
-    matches!(target, "insights for this latest performing video" | "insights for this latest video"
-        | "insights for the latest video" | "insights for my latest video" | "latest video insights"
-        | "insights for this latest performance video" | "insights for the latest performing video")
+    let Some(target) = cmd
+        .strip_prefix("click ")
+        .or_else(|| cmd.strip_prefix("open "))
+        .or_else(|| cmd.strip_prefix("go to "))
+    else {
+        return false;
+    };
+    matches!(
+        target,
+        "insights for this latest performing video"
+            | "insights for this latest video"
+            | "insights for the latest video"
+            | "insights for my latest video"
+            | "latest video insights"
+            | "insights for this latest performance video"
+            | "insights for the latest performing video"
+    )
 }
 
 pub(crate) fn latest_video_insights(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
     let cmd = command(goal);
-    if !latest_video_goal(&cmd) { return None; }
-    let header = snap.nodes.iter().position(|n| n.name.eq_ignore_ascii_case("Latest video performance"))?;
+    if !latest_video_goal(&cmd) {
+        return None;
+    }
+    let header = snap
+        .nodes
+        .iter()
+        .position(|n| n.name.eq_ignore_ascii_case("Latest video performance"))?;
     let mut links = snap.nodes.iter().enumerate().filter(|(_, n)| {
-        n.role == "link" && n.name.eq_ignore_ascii_case("Go to video insights") && n.is_enabled
-            && !n.is_protected && !n.rect.is_empty()
-            && n.value.as_deref().is_some_and(|v| v.starts_with("https://studio.youtube.com/video/") && v.contains("/analytics/"))
+        n.role == "link"
+            && n.name.eq_ignore_ascii_case("Go to video insights")
+            && n.is_enabled
+            && !n.is_protected
+            && !n.rect.is_empty()
+            && n.value.as_deref().is_some_and(|v| {
+                v.starts_with("https://studio.youtube.com/video/") && v.contains("/analytics/")
+            })
     });
     let (pos, link) = links.next()?;
-    if links.next().is_some() || pos <= header || pos - header > 20 { return None; }
-    Some(LocalLaunch { tool: "click", args: json!({"id":link.id,"name":link.name}), has_trailing_clause: false })
+    if links.next().is_some() || pos <= header || pos - header > 20 {
+        return None;
+    }
+    Some(LocalLaunch {
+        tool: "click",
+        args: json!({"id":link.id,"name":link.name}),
+        has_trailing_clause: false,
+    })
 }
 
 pub(crate) fn click_unique_menu_link(goal: &str, snap: &UiSnapshot) -> Option<LocalLaunch> {
@@ -1083,7 +1397,9 @@ pub(crate) fn click_unique_menu_link(goal: &str, snap: &UiSnapshot) -> Option<Lo
             return true;
         }
         if let Some(ref bare) = alt_bare {
-            if bare.len() >= 5 && (l == *bare || l == format!("your {bare}") || l == format!("my {bare}")) {
+            if bare.len() >= 5
+                && (l == *bare || l == format!("your {bare}") || l == format!("my {bare}"))
+            {
                 return true;
             }
         }
@@ -1216,8 +1532,8 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             }
             is_media_window.then(|| ("hotkey", json!({"keys": "media_play_pause"})))
         }
-        "play" | "play it" | "play video" | "play the video" | "play this video"
-        | "resume" | "resume video" | "resume the video" | "resume music" | "unpause" => {
+        "play" | "play it" | "play video" | "play the video" | "play this video" | "resume"
+        | "resume video" | "resume the video" | "resume music" | "unpause" => {
             if let Some(hit) = find_yt_btn(&["Play (k)", "Play keyboard shortcut k"]) {
                 return Some(hit);
             }
@@ -1245,13 +1561,17 @@ pub fn playback(goal: &str, snap: &UiSnapshot) -> Option<(&'static str, Value)> 
             Some(("hotkey", json!({"keys": "volume_mute"})))
         }
         "fullscreen" | "full screen" | "make it fullscreen" | "make it full screen" => {
-            if let Some(hit) = find_yt_btn(&["Full screen (f)", "Full screen keyboard shortcut f"]) {
+            if let Some(hit) = find_yt_btn(&["Full screen (f)", "Full screen keyboard shortcut f"])
+            {
                 return Some(hit);
             }
             is_media_window.then(|| ("hotkey", json!({"keys": "f"})))
         }
         "exit fullscreen" | "exit full screen" | "leave fullscreen" => {
-            if let Some(hit) = find_yt_btn(&["Exit full screen (f)", "Exit full screen keyboard shortcut f"]) {
+            if let Some(hit) = find_yt_btn(&[
+                "Exit full screen (f)",
+                "Exit full screen keyboard shortcut f",
+            ]) {
                 return Some(hit);
             }
             is_media_window.then(|| ("hotkey", json!({"keys": "escape"})))
@@ -1283,28 +1603,42 @@ mod tests {
     use super::*;
     #[test]
     fn location_questions_highlight_one_visible_match_without_opening_it() {
-        let make = |name: &str, top| serde_json::from_value::<buadive_uia::UiNode>(json!({
-            "id": format!("e{top}"), "role":"item", "name":name, "actions":[],
-            "rect":{"left":12, "top":top, "right":252, "bottom":top+24}
-        })).unwrap();
+        let make = |name: &str, top| {
+            serde_json::from_value::<buadive_uia::UiNode>(json!({
+                "id": format!("e{top}"), "role":"item", "name":name, "actions":[],
+                "rect":{"left":12, "top":top, "right":252, "bottom":top+24}
+            }))
+            .unwrap()
+        };
         let mut snap = UiSnapshot::default();
         snap.nodes.push(make("Report.pdf", 10));
         snap.nodes.push(make("Report.pdf.bak", 40));
         snap.nodes.push(make("Your payment is due on Friday", 70));
-        for goal in ["Show me where the file Report.pdf is", "Where is report.pdf?",
-            "Can you point to the Report.pdf file?"] {
+        for goal in [
+            "Show me where the file Report.pdf is",
+            "Where is report.pdf?",
+            "Can you point to the Report.pdf file?",
+        ] {
             let launch = point_out(goal, &snap).unwrap();
             assert_eq!(launch.tool, "annotate_screen");
             assert_eq!(launch.args["id"], "e10");
         }
-        for goal in ["Where is 'payment' written?", "Show me where it says payment is due",
+        for goal in [
+            "Where is 'payment' written?",
+            "Show me where it says payment is due",
             "Show me where payment is written",
-            "Where does it say Friday?"] {
+            "Where does it say Friday?",
+        ] {
             assert_eq!(point_out(goal, &snap).unwrap().args["id"], "e70");
         }
         snap.nodes.push(make("Payment history", 100));
-        for goal in ["Where is payment written", "Where is pay", "Open Report.pdf",
-            "Where is missing.pdf", "Show me where report.pdf is and open it"] {
+        for goal in [
+            "Where is payment written",
+            "Where is pay",
+            "Open Report.pdf",
+            "Where is missing.pdf",
+            "Show me where report.pdf is and open it",
+        ] {
             assert!(point_out(goal, &snap).is_none(), "{goal}");
         }
     }
@@ -1375,12 +1709,35 @@ mod tests {
         let sc_up = early_launch(&final_ev("Please scroll back up."), None).unwrap();
         assert_eq!(sc_up.tool, "scroll");
         assert_eq!(sc_up.args["direction"], "up");
-        assert_eq!(sc_up.args["amount"], 7);
+        assert_eq!(sc_up.args["amount"], 3);
+
+        let sc_little = early_launch(&final_ev("A little up."), None).unwrap();
+        assert_eq!(sc_little.tool, "scroll");
+        assert_eq!(sc_little.args["direction"], "up");
+        assert_eq!(sc_little.args["amount"], 2);
 
         let sc_lot = early_launch(&final_ev("Scroll back up a lot"), None).unwrap();
-        assert_eq!(sc_lot.args["amount"], 12);
+        assert_eq!(sc_lot.args["amount"], 6);
 
-        let yt = early_launch(&final_ev("Can you open sky dive's launch video on youtube?"), None).unwrap();
+        // "go to a Google Doc" prefers switching to an existing Google Docs tab (fallback docs.new)
+        // instead of creating a duplicate blank doc, while "go back to my profile on GitHub" defers to Cloud LLM!
+        let go_doc = early_launch(&final_ev("Can you go to a Google Doc?"), None).unwrap();
+        assert_eq!(go_doc.tool, "switch_tab");
+        assert_eq!(go_doc.args["target"], "google docs");
+        assert_eq!(go_doc.args["fallback_url"], "https://docs.new");
+        assert!(
+            early_launch(
+                &final_ev("Okay, so can you go back to my profile on GitHub?"),
+                None
+            )
+            .is_none()
+        );
+
+        let yt = early_launch(
+            &final_ev("Can you open sky dive's launch video on youtube?"),
+            None,
+        )
+        .unwrap();
         assert_eq!(yt.tool, "open_url");
         assert_eq!(
             yt.args["url"],
@@ -1407,14 +1764,19 @@ mod tests {
         assert_eq!(back.tool, "hotkey");
         assert_eq!(back.args["keys"], BACK);
 
-        let browser_q = early_launch(&final_ev("Can you open Krillian on my browser?"), None).unwrap();
+        let browser_q =
+            early_launch(&final_ev("Can you open Krillian on my browser?"), None).unwrap();
         assert_eq!(browser_q.tool, "open_url");
         assert_eq!(browser_q.args["url"], "https://krillion.io/");
         assert!(!browser_q.has_trailing_clause);
 
-        let browser_other = early_launch(&final_ev("Can you open zombocom on my browser?"), None).unwrap();
+        let browser_other =
+            early_launch(&final_ev("Can you open zombocom on my browser?"), None).unwrap();
         assert_eq!(browser_other.tool, "open_url");
-        assert_eq!(browser_other.args["url"], "https://www.google.com/search?q=zombocom");
+        assert_eq!(
+            browser_other.args["url"],
+            "https://www.google.com/search?q=zombocom"
+        );
 
         let excal = early_launch(&final_ev("Open excalidraw"), None).unwrap();
         assert_eq!(excal.args["url"], "https://excalidraw.com/");
@@ -1422,7 +1784,11 @@ mod tests {
         let bare = early_launch(&final_ev("Open krea.ai"), None).unwrap();
         assert_eq!(bare.args["url"], "https://krea.ai");
 
-        let dl = early_launch(&final_ev("Can you open my file explorer and go to downloads"), None).unwrap();
+        let dl = early_launch(
+            &final_ev("Can you open my file explorer and go to downloads"),
+            None,
+        )
+        .unwrap();
         assert_eq!(dl.tool, "open_path");
         assert_eq!(dl.args["path"], "Downloads");
         assert!(!dl.has_trailing_clause);
@@ -1432,6 +1798,14 @@ mod tests {
 
         let li = early_launch(&final_ev("But can you open LinkedIn"), None).unwrap();
         assert_eq!(li.args["url"], "https://www.linkedin.com/");
+
+        // Regression for S278: "Google Docs, which he opened." must switch to the open Google Docs
+        // tab (with trailing clause), NEVER hijack into `google.com/search?q=docs...`!
+        let gd = early_launch(&final_ev("Google Docs, which he opened."), None).unwrap();
+        assert_eq!(gd.tool, "switch_tab");
+        assert_eq!(gd.args["target"], "google docs");
+        assert!(gd.has_trailing_clause);
+        assert!(early_launch(&final_ev("Google Drive folder from earlier"), None).is_none());
 
         let g = early_launch(&final_ev("Search rust async on google"), None).unwrap();
         assert_eq!(g.args["url"], "https://www.google.com/search?q=rust+async");
@@ -1474,7 +1848,8 @@ mod tests {
         assert!(!wa.has_trailing_clause);
 
         // Multi-clause "Go back to WhatsApp and message Saim" switches tab immediately and continues!
-        let wa_multi = early_launch(&final_ev("Go back to WhatsApp and message Saim"), None).unwrap();
+        let wa_multi =
+            early_launch(&final_ev("Go back to WhatsApp and message Saim"), None).unwrap();
         assert_eq!(wa_multi.tool, "switch_tab");
         assert_eq!(wa_multi.args["target"], "whatsapp");
         assert!(wa_multi.has_trailing_clause);
@@ -1491,7 +1866,10 @@ mod tests {
         // Demo-grade generalized mid-sentence launches:
         let lofi = early_launch(&final_ev("Open lofi music in YouTube"), None).unwrap();
         assert_eq!(lofi.tool, "open_url");
-        assert_eq!(lofi.args["url"], "https://www.youtube.com/results?search_query=lofi+music");
+        assert_eq!(
+            lofi.args["url"],
+            "https://www.youtube.com/results?search_query=lofi+music"
+        );
         assert!(lofi.has_trailing_clause);
 
         let bl = early_launch(&final_ev("Now make it in Blender"), None).unwrap();
@@ -1499,7 +1877,11 @@ mod tests {
         assert_eq!(bl.args["app"], "blender");
         assert!(bl.has_trailing_clause);
 
-        let kr_play = early_launch(&final_ev("Play Krillion for me and guess the hardest things"), None).unwrap();
+        let kr_play = early_launch(
+            &final_ev("Play Krillion for me and guess the hardest things"),
+            None,
+        )
+        .unwrap();
         assert_eq!(kr_play.tool, "switch_tab");
         assert_eq!(kr_play.args["target"], "krillion");
         assert!(kr_play.has_trailing_clause);
@@ -1510,34 +1892,75 @@ mod tests {
         assert_eq!(x_final.args["url"], "https://x.com/");
         let xcali = early_launch(&final_ev("go to xcalidraw"), None).unwrap();
         assert_eq!(xcali.args["url"], "https://excalidraw.com/");
+        let xcaly = early_launch(&final_ev("Open Xcalydraw"), None).unwrap();
+        assert_eq!(xcaly.args["url"], "https://excalidraw.com/");
+        let excal = early_launch(&final_ev("Open Excalibur"), None).unwrap();
+        assert_eq!(excal.args["url"], "https://excalidraw.com/");
+        let g2048 = early_launch(&final_ev("Open 2048 game"), None).unwrap();
+        assert_eq!(g2048.args["url"], "https://play2048.co/");
         // Finalized bare well-known site ("LinkedIn.") fast-switches locally in <50ms!
         let bare_li = early_launch(&final_ev("LinkedIn."), None).unwrap();
         assert_eq!(bare_li.tool, "switch_tab");
         assert_eq!(bare_li.args["fallback_url"], "https://www.linkedin.com/");
 
         // Instant <20ms mini-actions (edit, zoom, tabs, scroll, volume, media)
-        assert_eq!(early_launch(&final_ev("Undo"), None).unwrap().args["keys"], key("z"));
-        assert_eq!(early_launch(&final_ev("Redo that"), None).unwrap().args["keys"], REDO);
-        assert_eq!(early_launch(&final_ev("Copy that"), None).unwrap().args["keys"], key("c"));
-        assert_eq!(early_launch(&final_ev("Paste here"), None).unwrap().args["keys"], key("v"));
-        assert_eq!(early_launch(&final_ev("Zoom in"), None).unwrap().args["keys"], key("+"));
-        assert_eq!(early_launch(&final_ev("Next tab"), None).unwrap().args["keys"], "ctrl+tab");
-        assert_eq!(early_launch(&final_ev("Page down"), None).unwrap().args["keys"], "pagedown");
-        assert_eq!(early_launch(&final_ev("Volume up"), None).unwrap().args["keys"], "volume_up");
+        assert_eq!(
+            early_launch(&final_ev("Undo"), None).unwrap().args["keys"],
+            key("z")
+        );
+        assert_eq!(
+            early_launch(&final_ev("Redo that"), None).unwrap().args["keys"],
+            REDO
+        );
+        assert_eq!(
+            early_launch(&final_ev("Copy that"), None).unwrap().args["keys"],
+            key("c")
+        );
+        assert_eq!(
+            early_launch(&final_ev("Paste here"), None).unwrap().args["keys"],
+            key("v")
+        );
+        assert_eq!(
+            early_launch(&final_ev("Zoom in"), None).unwrap().args["keys"],
+            key("+")
+        );
+        assert_eq!(
+            early_launch(&final_ev("Next tab"), None).unwrap().args["keys"],
+            "ctrl+tab"
+        );
+        assert_eq!(
+            early_launch(&final_ev("Page down"), None).unwrap().args["keys"],
+            "pagedown"
+        );
+        assert_eq!(
+            early_launch(&final_ev("Volume up"), None).unwrap().args["keys"],
+            "volume_up"
+        );
 
         // Playback mini-actions work across Spotify/YouTube/general media players
         let mut yt_snap = UiSnapshot::default();
         yt_snap.window.title = "Spotify".into();
         yt_snap.window.process_name = "Spotify.exe".into();
-        assert_eq!(playback("Pause", &yt_snap).unwrap().1["keys"], "media_play_pause");
-        assert_eq!(playback("Play", &yt_snap).unwrap().1["keys"], "media_play_pause");
+        assert_eq!(
+            playback("Pause", &yt_snap).unwrap().1["keys"],
+            "media_play_pause"
+        );
+        assert_eq!(
+            playback("Play", &yt_snap).unwrap().1["keys"],
+            "media_play_pause"
+        );
         assert_eq!(playback("Mute", &yt_snap).unwrap().1["keys"], "volume_mute");
-        assert_eq!(playback("Skip forward", &yt_snap).unwrap().1["keys"], "right");
+        assert_eq!(
+            playback("Skip forward", &yt_snap).unwrap().1["keys"],
+            "right"
+        );
     }
 
     #[test]
     fn arabic_commands_use_the_same_local_actions() {
-        let event = |text: &str| buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count());
+        let event = |text: &str| {
+            buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count())
+        };
         for (text, tool, trailing) in [
             ("افتح الحاسبة.", "open_app", false),
             ("افتح التحميلات.", "open_path", false),
@@ -1548,16 +1971,23 @@ mod tests {
             ("افتح المفكرة، وبعدين اكتب مرحبا", "open_app", true),
         ] {
             let launch = early_launch(&event(text), None).unwrap_or_else(|| panic!("{text}"));
-            assert_eq!((launch.tool, launch.has_trailing_clause), (tool, trailing), "{text}");
+            assert_eq!(
+                (launch.tool, launch.has_trailing_clause),
+                (tool, trailing),
+                "{text}"
+            );
         }
-        for text in ["ارسم بيت وشجرة", "افتح فيديو عن القطط", "لا تفتح الحاسبة"] {
+        for text in ["ارسم بيت وشجرة", "افتح فيديو عن القطط", "لا تفتح الحاسبة"]
+        {
             assert!(early_launch(&event(text), None).is_none(), "{text}");
         }
     }
 
     #[test]
     fn russian_commands_use_the_same_local_actions() {
-        let event = |text: &str| buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count());
+        let event = |text: &str| {
+            buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count())
+        };
         for (text, tool, trailing) in [
             ("Открой калькулятор.", "open_app", false),
             ("Открой загрузки.", "open_path", false),
@@ -1568,9 +1998,177 @@ mod tests {
             ("Открой блокнот, потом напиши привет", "open_app", true),
         ] {
             let launch = early_launch(&event(text), None).unwrap_or_else(|| panic!("{text}"));
-            assert_eq!((launch.tool, launch.has_trailing_clause), (tool, trailing), "{text}");
+            assert_eq!(
+                (launch.tool, launch.has_trailing_clause),
+                (tool, trailing),
+                "{text}"
+            );
         }
-        for text in ["Нарисуй дом и дерево", "Открой видео про котов", "Не открывай калькулятор"] {
+        for text in [
+            "Нарисуй дом и дерево",
+            "Открой видео про котов",
+            "Не открывай калькулятор",
+        ] {
+            assert!(early_launch(&event(text), None).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn romanian_commands_use_the_same_local_actions() {
+        let event = |text: &str| {
+            buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count())
+        };
+        for (text, tool, trailing) in [
+            ("Deschide calculatorul.", "open_app", false),
+            ("Deschide descărcările.", "open_path", false),
+            ("Derulează în jos.", "scroll", false),
+            ("Închide tabul", "hotkey", false),
+            ("Întoarce-te la YouTube", "switch_tab", false),
+            (
+                "Deschide YouTube și caută o lecție de chitară.",
+                "open_url",
+                true,
+            ),
+            ("Deschide Notepad, apoi scrie salut", "open_app", true),
+        ] {
+            let launch = early_launch(&event(text), None).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(
+                (launch.tool, launch.has_trailing_clause),
+                (tool, trailing),
+                "{text}"
+            );
+        }
+        for text in [
+            "Desenează o casă și un copac",
+            "Deschide videoclipul cu pisici",
+            "Nu deschide calculatorul",
+        ] {
+            assert!(early_launch(&event(text), None).is_none(), "{text}");
+        }
+        // Heard while "Salut, deschide folderul descărcări" is still being said.
+        for text in ["Salut, deschide fur.", "Salut, deschide folderul."] {
+            let half = buadive_core::SteerEvent::voice_partial(text, text, 3);
+            assert!(early_launch(&half, None).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn french_commands_use_the_same_local_actions() {
+        let event = |text: &str| {
+            buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count())
+        };
+        for (text, tool, trailing) in [
+            ("Ouvre la calculatrice.", "open_app", false),
+            ("Ouvre mes téléchargements.", "open_path", false),
+            ("Descends.", "scroll", false),
+            ("Descends tout en bas", "hotkey", false),
+            ("Tu peux fermer l'onglet ?", "hotkey", false),
+            ("Monte le son", "hotkey", false),
+            ("Réduis la fenêtre", "window_control", false),
+            ("Retourne sur YouTube", "switch_tab", false),
+            ("Faut ouvrir WhatsApp", "open_url", false),
+            ("Va sur jumia.ci", "open_url", false),
+            ("Cherche Himra sur YouTube", "open_url", false),
+            ("Mets Tiken Jah sur YouTube", "open_url", true),
+            ("Cherche la météo à Bouaké sur Google", "open_url", false),
+            ("Ouvre YouTube et mets la première vidéo.", "open_url", true),
+            ("Ouvre le bloc-notes, puis écris bonjour", "open_app", true),
+        ] {
+            let launch = early_launch(&event(text), None).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(
+                (launch.tool, launch.has_trailing_clause),
+                (tool, trailing),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            early_launch(&event("Cherche l'histoire d'Onoda sur YouTube"), None)
+                .unwrap()
+                .args["url"],
+            "https://www.youtube.com/results?search_query=l%27histoire+d%27Onoda"
+        );
+        for text in [
+            "Dessine une maison et un arbre",
+            "Ouvre la vidéo de chats",
+            "N'ouvre pas la calculatrice",
+            "Ne ferme pas l'onglet",
+            // No installed program has this name, so the model decides.
+            "Ouvre Pycharm",
+        ] {
+            assert!(early_launch(&event(text), None).is_none(), "{text}");
+        }
+        // Heard while "Ouvre le dossier Téléchargements" is still being said.
+        for text in ["Ouvre le", "Ouvre le dossier", "Va sur"] {
+            let half = buadive_core::SteerEvent::voice_partial(text, text, 2);
+            assert!(early_launch(&half, None).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn chinese_commands_use_the_same_local_actions() {
+        let event = |text: &str| {
+            buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count().max(1))
+        };
+        for (text, tool, trailing) in [
+            ("帮我打开计算器。", "open_app", false),
+            ("打开下载文件夹。", "open_path", false),
+            ("往下滑。", "scroll", false),
+            ("滑到底部", "hotkey", false),
+            ("关闭标签页", "hotkey", false),
+            ("调大音量", "hotkey", false),
+            ("最小化窗口", "window_control", false),
+            ("回到 YouTube", "switch_tab", false),
+            ("在YouTube搜索 Rust 教程", "open_url", false),
+            ("打开谷歌搜索明天天气", "open_url", false),
+        ] {
+            let launch = early_launch(&event(text), None).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(
+                (launch.tool, launch.has_trailing_clause),
+                (tool, trailing),
+                "{text}"
+            );
+        }
+        assert_eq!(
+            early_launch(&event("在YouTube搜索 Rust 教程"), None)
+                .unwrap()
+                .args["url"],
+            "https://www.youtube.com/results?search_query=Rust+%E6%95%99%E7%A8%8B"
+        );
+        for text in [
+            "画一个房子和一棵树",
+            "不要打开计算器",
+            "别关闭标签页",
+            "打开 https://example.com/path",
+        ] {
+            assert!(early_launch(&event(text), None).is_none(), "{text}");
+        }
+        for text in ["打开", "帮我打开", "搜索"] {
+            let half = buadive_core::SteerEvent::voice_partial(text, text, 1);
+            assert!(early_launch(&half, None).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn bengali_commands_use_the_same_local_actions() {
+        let event = |text: &str| {
+            buadive_core::SteerEvent::voice_final(text, text.split_whitespace().count())
+        };
+        for (text, tool, trailing) in [
+            ("খোলো ক্যালকুলেটর।", "open_app", false),
+            ("খোলো ডাউনলোড ফোল্ডার।", "open_path", false),
+            ("স্ক্রল করো নিচে।", "scroll", false),
+            ("ট্যাব বন্ধ করো", "hotkey", false),
+            ("ফিরে যাও ইউটিউবে", "switch_tab", false),
+        ] {
+            let launch = early_launch(&event(text), None).unwrap_or_else(|| panic!("{text}"));
+            assert_eq!(
+                (launch.tool, launch.has_trailing_clause),
+                (tool, trailing),
+                "{text}"
+            );
+        }
+        for text in ["একটা ঘর আঁকো", "খোলো ভিডিও ক্যাটদের নিয়ে", "খোলো না ক্যালকুলেটর"]
+        {
             assert!(early_launch(&event(text), None).is_none(), "{text}");
         }
     }
@@ -1600,7 +2198,10 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ttt.tool, "open_url");
-        assert_eq!(ttt.args["url"], "https://www.google.com/search?q=tic+tac+toe");
+        assert_eq!(
+            ttt.args["url"],
+            "https://www.google.com/search?q=tic+tac+toe"
+        );
         assert!(ttt.has_trailing_clause);
 
         let mut snap = UiSnapshot::default();
@@ -1620,8 +2221,12 @@ mod tests {
         let btn = click_visible_button("Uh, can you show full message?", &snap).unwrap();
         assert_eq!(btn.tool, "click");
         assert_eq!(btn.args["id"], "e56");
-        assert_eq!(early_launch(&final_ev("play tic-tac-toe for me"), None).unwrap().args["url"],
-            "https://www.google.com/search?q=tic+tac+toe");
+        assert_eq!(
+            early_launch(&final_ev("play tic-tac-toe for me"), None)
+                .unwrap()
+                .args["url"],
+            "https://www.google.com/search?q=tic+tac+toe"
+        );
     }
 }
 
@@ -1631,27 +2236,59 @@ fn corrections_only_strip_no_before_an_exact_wheel_request() {
     assert!(instant_scroll("no, scroll down").is_some());
     assert!(instant_scroll("no, go to top").is_none());
     assert!(instant_scroll("no, do not scroll down").is_none());
-    assert_eq!(instant_scroll("scroll down this list").unwrap().1["require_panel"], true);
+    assert_eq!(
+        instant_scroll("scroll down this list").unwrap().1["require_panel"],
+        true
+    );
 }
 
 #[test]
 fn locate_real_spoken_metrics_without_clicking_them() {
-    use buadive_uia::{UiNode, Rect};
+    use buadive_uia::{Rect, UiNode};
     let q = "Uh, can you show me where I can see the number of contributions in the last year?";
-    assert_eq!(location_query(q).as_deref(), Some("contributions in the last year"));
+    assert_eq!(
+        location_query(q).as_deref(),
+        Some("contributions in the last year")
+    );
     let mut snap = UiSnapshot::default();
-    snap.nodes.push(UiNode {role:"doc".into(),value:Some("https://github.com/example/project".into()),..Default::default()});
-    snap.nodes.push(UiNode {role:"btn".into(),name:"Unstar example/project".into(),id:"e63".into(),
-        rect:Rect{left:0,top:0,right:100,bottom:25}, ..Default::default()});
-    let hit = point_out("Uh, can you point where I can see the number of stars on this repo?", &snap).unwrap();
-    assert_eq!((hit.tool,hit.args["id"].as_str()),("annotate_screen",Some("e63")));
+    snap.nodes.push(UiNode {
+        role: "doc".into(),
+        value: Some("https://github.com/example/project".into()),
+        ..Default::default()
+    });
+    snap.nodes.push(UiNode {
+        role: "btn".into(),
+        name: "Unstar example/project".into(),
+        id: "e63".into(),
+        rect: Rect {
+            left: 0,
+            top: 0,
+            right: 100,
+            bottom: 25,
+        },
+        ..Default::default()
+    });
+    let hit = point_out(
+        "Uh, can you point where I can see the number of stars on this repo?",
+        &snap,
+    )
+    .unwrap();
+    assert_eq!(
+        (hit.tool, hit.args["id"].as_str()),
+        ("annotate_screen", Some("e63"))
+    );
 }
 
 #[test]
 fn navigation_retirement_does_not_discard_trailing_work() {
-    let snap = UiSnapshot { nodes:vec![buadive_uia::UiNode {
-        role:"doc".into(), value:Some("https://www.youtube.com/".into()), ..Default::default()
-    }],..Default::default() };
+    let snap = UiSnapshot {
+        nodes: vec![buadive_uia::UiNode {
+            role: "doc".into(),
+            value: Some("https://www.youtube.com/".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
     assert!(navigation_reached("Uh, can you open YouTube?", &snap));
     assert!(!navigation_reached("Open YouTube and play a video", &snap));
     assert!(!navigation_reached("Open YouTube Studio", &snap));
@@ -1667,17 +2304,43 @@ pub(crate) fn absolute_workspace(text: &str) -> Option<Value> {
 #[cfg(target_os = "linux")]
 fn desktop_command(cmd: &str) -> Option<Value> {
     let mut cmd = cmd;
-    while let Some(tail) = ["skydive", "sky dive", "bua dive", "buadive", "dive", "please", "can you", "could you", "i want you to", "i need you to", "i'd like you to"]
-        .iter().find_map(|p| cmd.strip_prefix(p).filter(|tail| tail.starts_with([' ', ',']))) {
+    while let Some(tail) = [
+        "skydive",
+        "sky dive",
+        "bua dive",
+        "buadive",
+        "dive",
+        "please",
+        "can you",
+        "could you",
+        "i want you to",
+        "i need you to",
+        "i'd like you to",
+    ]
+    .iter()
+    .find_map(|p| {
+        cmd.strip_prefix(p)
+            .filter(|tail| tail.starts_with([' ', ',']))
+    }) {
         cmd = tail.trim_start_matches([' ', ',']);
     }
     let words: Vec<_> = cmd.split_whitespace().collect();
     let number = |n: &str| {
         // The recognizer can spell the spoken workspace number as "too".
         let n = if n == "too" { "two" } else { n };
-        let names = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
-        n.parse::<u16>().ok().filter(|n| (1..=999).contains(n))
-            .or_else(|| names.iter().position(|name| *name == n).map(|i| (i + 1) as u16))
+        let names = [
+            "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+            "eleven", "twelve",
+        ];
+        n.parse::<u16>()
+            .ok()
+            .filter(|n| (1..=999).contains(n))
+            .or_else(|| {
+                names
+                    .iter()
+                    .position(|name| *name == n)
+                    .map(|i| (i + 1) as u16)
+            })
     };
     Some(match words.as_slice() {
         ["switch" | "go", "to", "workspace" | "desktop", n] | ["workspace", n] => {
@@ -1722,10 +2385,17 @@ fn early_workspace_needs_a_voice_clause_and_an_absolute_target() {
     assert_eq!(action.tool, "window_control");
     assert_eq!(action.args["workspace"], 3);
     assert!(action.has_trailing_clause);
-    for text in ["switch to workspace", "switch to next workspace", "open app launcher",
-        "move this window to workspace three", "go to workspace 0", "go to workspace 3 or 4",
-        "type hello", "open docs", "I told him to go to workspace three"]
-    {
+    for text in [
+        "switch to workspace",
+        "switch to next workspace",
+        "open app launcher",
+        "move this window to workspace three",
+        "go to workspace 0",
+        "go to workspace 3 or 4",
+        "type hello",
+        "open docs",
+        "I told him to go to workspace three",
+    ] {
         assert!(absolute_workspace(text).is_none(), "{text}");
     }
 }
@@ -1745,8 +2415,18 @@ fn desktop_commands_wait_for_complete_speech() {
     assert_eq!(launch("open app launcher").unwrap().1["action"], "launcher");
     assert!(desktop_command("workspace 3 and close everything").is_none());
     assert!(desktop_command("workspace 0").is_none());
-    for phrase in ["Okay, I want you to go to workspace two.", "Hey Skydive, switch to workspace two", "Go to workspace too."] {
-        assert_eq!(launch(phrase), Some(("window_control", json!({"action":"workspace","workspace":2}))));
+    for phrase in [
+        "Okay, I want you to go to workspace two.",
+        "Hey Skydive, switch to workspace two",
+        "Go to workspace too.",
+    ] {
+        assert_eq!(
+            launch(phrase),
+            Some((
+                "window_control",
+                json!({"action":"workspace","workspace":2})
+            ))
+        );
         assert!(launch_with_catalog_state(phrase, false, None).is_none());
     }
     assert!(desktop_command("do not go to workspace two").is_none());

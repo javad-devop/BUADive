@@ -1,17 +1,17 @@
 use crate::discovery::{account_env, command_for_provider, resolve_executable, spawn_cli_command};
 use crate::types::{TurnDelta, TurnRequest, TurnResponse};
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use buadive_core::{ProviderKind, ReasoningEffort};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::{mpsc, oneshot, Mutex, Notify};
+use tokio::sync::{Mutex, Notify, mpsc, oneshot};
 
 #[derive(Debug, Clone)]
 struct StandbySession {
@@ -21,11 +21,61 @@ struct StandbySession {
     effort: ReasoningEffort,
 }
 
+const ANTIGRAVITY_AGENT: &str = r#"---
+name: buadive
+description: BUA Dive desktop assistant
+mainAgent: true
+subagent: false
+inheritCustomizations: false
+inheritMcp: false
+---
+
+# Instructions
+Follow the desktop assistant instructions provided by BUA Dive.
+"#;
+
+// A workspace agent opts out of prompt inheritance without redirecting the CLI's
+// OAuth store or the GEMINI_HOME selected by account_env. Keep it alive for
+// every session/new, including standby and compaction sessions.
+enum AcpWorkspace {
+    Default(PathBuf),
+    IsolatedAntigravity(tempfile::TempDir),
+}
+
+impl AcpWorkspace {
+    fn new(kind: &ProviderKind, isolated: bool) -> Result<Self> {
+        if isolated && matches!(kind, ProviderKind::Antigravity) {
+            let dir = tempfile::Builder::new().prefix("buadive-agy-").tempdir()?;
+            let agents = dir.path().join(".agents/agents");
+            std::fs::create_dir_all(&agents)?;
+            std::fs::write(agents.join("buadive.md"), ANTIGRAVITY_AGENT)?;
+            return Ok(Self::IsolatedAntigravity(dir));
+        }
+        let cwd = std::env::temp_dir().join("buadive-acp-cwd");
+        std::fs::create_dir_all(&cwd)?;
+        Ok(Self::Default(cwd))
+    }
+
+    fn path(&self) -> &Path {
+        match self {
+            Self::Default(cwd) => cwd,
+            Self::IsolatedAntigravity(dir) => dir.path(),
+        }
+    }
+
+    fn args(&self) -> &'static [&'static str] {
+        match self {
+            Self::Default(_) => &["acp"],
+            Self::IsolatedAntigravity(_) => &["acp", "--agent", "buadive"],
+        }
+    }
+}
+
 /// Persistent warm JSON-RPC 2.0 ACP client (e.g. `agy acp`, `opencode acp`, `cursor-agent acp`).
 /// Keeps the child process, auth, AND a pre-configured standby session warm for 0ms first-turn setup!
 pub struct WarmAcpClient {
     kind: ProviderKind,
-    cwd: PathBuf,
+    workspace: AcpWorkspace,
     stdin: Arc<Mutex<ChildStdin>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>>,
     session_streams: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<TurnDelta>>>>,
@@ -45,14 +95,20 @@ pub struct WarmAcpClient {
 
 impl WarmAcpClient {
     pub async fn connect(kind: ProviderKind, account: Option<uuid::Uuid>) -> Result<Self> {
+        Self::connect_with_isolation(kind, account, false).await
+    }
+
+    pub(crate) async fn connect_with_isolation(
+        kind: ProviderKind,
+        account: Option<uuid::Uuid>,
+        isolated: bool,
+    ) -> Result<Self> {
         let cmd_name = command_for_provider(&kind);
         let exe = resolve_executable(cmd_name)
             .ok_or_else(|| anyhow!("CLI '{}' not found in PATH", cmd_name))?;
-        let cwd = std::env::temp_dir().join("buadive-acp-cwd");
-        let _ = std::fs::create_dir_all(&cwd);
-
-        let mut cmd = spawn_cli_command(&exe, &["acp"]);
-        cmd.current_dir(&cwd)
+        let workspace = AcpWorkspace::new(&kind, isolated)?;
+        let mut cmd = spawn_cli_command(&exe, workspace.args());
+        cmd.current_dir(workspace.path())
             .env_clear()
             .envs(account_env(&kind, account)?)
             .stdin(Stdio::piped())
@@ -95,7 +151,9 @@ impl WarmAcpClient {
                 };
 
                 // Server -> client RPC request (e.g. session/request_permission): deny cleanly so agy never runs shell/file tools itself!
-                if let (Some(req_id), Some(method)) = (msg.get("id"), msg.get("method").and_then(|m| m.as_str())) {
+                if let (Some(req_id), Some(method)) =
+                    (msg.get("id"), msg.get("method").and_then(|m| m.as_str()))
+                {
                     if method == "session/request_permission" {
                         let reject_option = msg
                             .pointer("/params/options")
@@ -103,7 +161,8 @@ impl WarmAcpClient {
                             .and_then(|arr| {
                                 arr.iter()
                                     .find(|opt| {
-                                        opt.get("kind").and_then(|k| k.as_str()) == Some("reject_once")
+                                        opt.get("kind").and_then(|k| k.as_str())
+                                            == Some("reject_once")
                                     })
                                     .and_then(|opt| opt.get("optionId").and_then(|v| v.as_str()))
                             });
@@ -154,9 +213,7 @@ impl WarmAcpClient {
                 // Notification: session/update (routed strictly by `params.sessionId` so a concurrent
                 // background pre-compaction sidecar session NEVER mixes chunks into the main session!)
                 if msg.get("method").and_then(|m| m.as_str()) == Some("session/update") {
-                    let update = msg
-                        .pointer("/params/update")
-                        .or_else(|| msg.get("params"));
+                    let update = msg.pointer("/params/update").or_else(|| msg.get("params"));
                     let msg_sid = msg
                         .pointer("/params/sessionId")
                         .or_else(|| msg.pointer("/params/update/sessionId"))
@@ -202,7 +259,7 @@ impl WarmAcpClient {
 
         let mut client = Self {
             kind: kind.clone(),
-            cwd,
+            workspace,
             stdin,
             pending,
             session_streams,
@@ -248,6 +305,10 @@ impl WarmAcpClient {
         Ok(client)
     }
 
+    pub(crate) fn is_isolated(&self) -> bool {
+        matches!(self.workspace, AcpWorkspace::IsolatedAntigravity(_))
+    }
+
     pub async fn is_alive(&self) -> bool {
         let mut guard = self.child.lock().await;
         if let Some(child) = guard.as_mut() {
@@ -287,7 +348,12 @@ impl WarmAcpClient {
             let mut guard = self.stdin.lock().await;
             if let Err(e) = guard.write_all(format!("{}\n", payload).as_bytes()).await {
                 if is_prompt {
-                    let _ = self.inflight_prompt_id.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst);
+                    let _ = self.inflight_prompt_id.compare_exchange(
+                        id,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
                     self.prompt_done_notify.notify_waiters();
                 }
                 self.pending.lock().await.remove(&id);
@@ -295,7 +361,12 @@ impl WarmAcpClient {
             }
             if let Err(e) = guard.flush().await {
                 if is_prompt {
-                    let _ = self.inflight_prompt_id.compare_exchange(id, 0, Ordering::SeqCst, Ordering::SeqCst);
+                    let _ = self.inflight_prompt_id.compare_exchange(
+                        id,
+                        0,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    );
                     self.prompt_done_notify.notify_waiters();
                 }
                 self.pending.lock().await.remove(&id);
@@ -322,7 +393,11 @@ impl WarmAcpClient {
                     self.prompt_done_notify.notify_waiters();
                     self.shutdown().await;
                 }
-                Err(anyhow!("ACP request '{}' timed out after {:?}", method, timeout))
+                Err(anyhow!(
+                    "ACP request '{}' timed out after {:?}",
+                    method,
+                    timeout
+                ))
             }
         }
     }
@@ -393,7 +468,10 @@ impl WarmAcpClient {
     ) -> Result<()> {
         let inferred = infer_effort_from_model(model).unwrap_or(effort);
         if let Some(ref existing) = *self.standby_session.lock().await {
-            if existing.model == model && existing.effort == inferred && existing.system_prompt == system_prompt {
+            if existing.model == model
+                && existing.effort == inferred
+                && existing.system_prompt == system_prompt
+            {
                 return Ok(());
             }
         }
@@ -417,7 +495,7 @@ impl WarmAcpClient {
         update_active_state: bool,
     ) -> Result<(String, Value)> {
         let mut params = json!({
-            "cwd": self.cwd.to_string_lossy(),
+            "cwd": self.workspace.path().to_string_lossy(),
             "mcpServers": []
         });
         if matches!(self.kind, ProviderKind::Antigravity)
@@ -522,9 +600,13 @@ impl WarmAcpClient {
         // of hitting "the running prompt is being cancelled; wait for it to finish".
         let mut force_new_session = req.new_session;
         if !force_new_session && self.inflight_prompt_id.load(Ordering::SeqCst) != 0 {
-            let drained = self.wait_for_inflight_drain(Duration::from_millis(850)).await;
+            let drained = self
+                .wait_for_inflight_drain(Duration::from_millis(850))
+                .await;
             if !drained {
-                tracing::info!("Previous ACP prompt still cancelling after 850ms; rotating to fresh session cleanly");
+                tracing::info!(
+                    "Previous ACP prompt still cancelling after 850ms; rotating to fresh session cleanly"
+                );
                 force_new_session = true;
             }
         }
@@ -537,10 +619,11 @@ impl WarmAcpClient {
                 let inferred = infer_effort_from_model(&req.model).unwrap_or(req.effort);
                 let popped = {
                     let mut guard = self.standby_session.lock().await;
-                    if guard
-                        .as_ref()
-                        .is_some_and(|st| st.model == req.model && st.effort == inferred && st.system_prompt == req.system_prompt)
-                    {
+                    if guard.as_ref().is_some_and(|st| {
+                        st.model == req.model
+                            && st.effort == inferred
+                            && st.system_prompt == req.system_prompt
+                    }) {
                         guard.take().map(|st| st.session_id)
                     } else {
                         None
@@ -548,7 +631,10 @@ impl WarmAcpClient {
                 };
 
                 let sid = if let Some(ready_sid) = popped {
-                    tracing::debug!("Using pre-warmed standby ACP session {} (0ms setup!)", ready_sid);
+                    tracing::debug!(
+                        "Using pre-warmed standby ACP session {} (0ms setup!)",
+                        ready_sid
+                    );
                     *self.current_model.lock().await = req.model.clone();
                     *self.current_effort.lock().await = inferred;
                     ready_sid
@@ -572,11 +658,12 @@ impl WarmAcpClient {
             };
 
             let mut content_blocks = Vec::new();
-            let prompt_text = if need_new && !self.supports_sys_prompt_append && !req.system_prompt.is_empty() {
-                format!("{}\n\n{}", req.system_prompt, req.prompt)
-            } else {
-                req.prompt.clone()
-            };
+            let prompt_text =
+                if need_new && !self.supports_sys_prompt_append && !req.system_prompt.is_empty() {
+                    format!("{}\n\n{}", req.system_prompt, req.prompt)
+                } else {
+                    req.prompt.clone()
+                };
             content_blocks.push(json!({ "type": "text", "text": prompt_text }));
 
             for img in &req.images {
@@ -651,7 +738,9 @@ impl WarmAcpClient {
                     );
                     if attempts == 1 {
                         // First retry: briefly wait for cancellation to settle on same session
-                        let drained = self.wait_for_inflight_drain(Duration::from_millis(350)).await;
+                        let drained = self
+                            .wait_for_inflight_drain(Duration::from_millis(350))
+                            .await;
                         if !drained {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                         }
@@ -830,7 +919,7 @@ impl WarmAcpClient {
         let target_effort_val = if inferred_effort == ReasoningEffort::None {
             effort_values
                 .iter()
-                .find(|v| matches!(v.to_ascii_lowercase().as_str(), "none" | "off"))
+                .find(|v| matches!(v.to_ascii_lowercase().as_str(), "none" | "off" | "minimal"))
                 .map(|s| s.as_str())
                 .unwrap_or("low")
         } else {
@@ -904,4 +993,33 @@ fn infer_effort_from_model(model: &str) -> Option<ReasoningEffort> {
     } else {
         None
     }
+}
+
+#[cfg(test)]
+#[test]
+fn isolation_uses_a_private_workspace_agent_only_for_antigravity() -> Result<()> {
+    let default = AcpWorkspace::new(&ProviderKind::Antigravity, false)?;
+    assert_eq!(default.args(), ["acp"]);
+    for kind in [
+        ProviderKind::Cursor,
+        ProviderKind::Kiro,
+        ProviderKind::OpenCode,
+    ] {
+        assert_eq!(AcpWorkspace::new(&kind, true)?.args(), ["acp"]);
+    }
+    let workspace = AcpWorkspace::new(&ProviderKind::Antigravity, true)?;
+    assert_eq!(workspace.args(), ["acp", "--agent", "buadive"]);
+    let path = workspace.path().join(".agents/agents/buadive.md");
+    let agent = std::fs::read_to_string(&path)?;
+    for line in [
+        "name: buadive",
+        "mainAgent: true",
+        "inheritCustomizations: false",
+        "inheritMcp: false",
+    ] {
+        assert!(agent.lines().any(|l| l == line), "missing {line}");
+    }
+    drop(workspace);
+    assert!(!path.exists());
+    Ok(())
 }

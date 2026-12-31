@@ -10,7 +10,7 @@ use buadive_cursor::AppCatalog;
 use buadive_providers::is_consequential_step;
 use buadive_uia::{UiNode, UiSnapshot};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ScoredCandidate {
@@ -89,8 +89,10 @@ pub enum CandidateIntent {
 pub fn short_navigation_request(text: &str) -> bool {
     match crate::local::launch_with_catalog_state(text, true, None) {
         Some(("scroll", _)) => true,
-        Some(("window_control", args)) => matches!(args["action"].as_str(),
-            Some("workspace" | "previous_workspace" | "next_workspace" | "launcher")),
+        Some(("window_control", args)) => matches!(
+            args["action"].as_str(),
+            Some("workspace" | "previous_workspace" | "next_workspace" | "launcher")
+        ),
         _ => false,
     }
 }
@@ -113,9 +115,15 @@ fn early_sites_must_resolve_to_an_allowlisted_home_page() {
         assert_eq!(action.tool, "open_url");
         assert!(action.has_trailing_clause);
     }
-    for text in ["Open Docs", "Open YouTube Music", "Open example.com", "Open the first link",
-        "Send a message", "Delete all", "I told him to open YouTube"]
-    {
+    for text in [
+        "Open Docs",
+        "Open YouTube Music",
+        "Open example.com",
+        "Open the first link",
+        "Send a message",
+        "Delete all",
+        "I told him to open YouTube",
+    ] {
         assert!(!early_navigation_request(text), "{text}");
     }
 }
@@ -124,7 +132,13 @@ fn early_sites_must_resolve_to_an_allowlisted_home_page() {
 #[test]
 fn short_pauses_are_limited_to_complete_navigation() {
     assert!(short_navigation_request("Scroll down."));
-    for text in ["Scroll", "I told him to scroll down", "Scroll down and click send", "Close tab", "Type hello"] {
+    for text in [
+        "Scroll",
+        "I told him to scroll down",
+        "Scroll down and click send",
+        "Close tab",
+        "Type hello",
+    ] {
         assert!(!short_navigation_request(text), "{text}");
     }
 }
@@ -156,7 +170,8 @@ pub fn decide_with_context(
     }
     if input.signal == SteerSignal::PrepareSession {
         return ControllerDecision::WaitForSpeech {
-            reason: "Filler speech only; preparing session without spending a planning turn.".into(),
+            reason: "Filler speech only; preparing session without spending a planning turn."
+                .into(),
         };
     }
 
@@ -223,10 +238,16 @@ pub fn decide_with_context(
     }
     if let Some(s) = snap {
         if !input.is_final && crate::local::competing_menu_scopes(&input.text, s) {
-            return ControllerDecision::WaitForSpeech { reason: "Multiple navigation scopes match this partial.".into() };
+            return ControllerDecision::WaitForSpeech {
+                reason: "Multiple navigation scopes match this partial.".into(),
+            };
         }
-        if let Some(menu_hit) = input.is_final.then(|| crate::local::latest_video_insights(&input.text, s)).flatten()
-            .or_else(|| crate::local::click_unique_menu_link(&input.text, s)) {
+        if let Some(menu_hit) = input
+            .is_final
+            .then(|| crate::local::latest_video_insights(&input.text, s))
+            .flatten()
+            .or_else(|| crate::local::click_unique_menu_link(&input.text, s))
+        {
             return ControllerDecision::ExecuteLocal {
                 tool: menu_hit.tool,
                 args: menu_hit.args,
@@ -369,14 +390,17 @@ pub fn rank_candidates(
         }
     }
     if !has_none {
-        kept.push(("none".into(), "None of these".into(), "none".into(), none_score, true));
+        kept.push((
+            "none".into(),
+            "None of these".into(),
+            "none".into(),
+            none_score,
+            true,
+        ));
     }
 
     // Softmax probability normalization
-    let max_s = kept
-        .iter()
-        .map(|x| x.3)
-        .fold(f32::NEG_INFINITY, f32::max);
+    let max_s = kept.iter().map(|x| x.3).fold(f32::NEG_INFINITY, f32::max);
     let exps: Vec<f32> = kept.iter().map(|x| ((x.3 - max_s) * 1.15).exp()).collect();
     let sum_exp: f32 = exps.iter().sum::<f32>().max(1e-6);
 
@@ -580,7 +604,8 @@ fn interpret_type_ranking(
                 ControllerDecision::GatherEvidence {
                     need: EvidenceNeed::InspectAmbiguous {
                         candidate_ids: ids,
-                        reason: "Multiple plausible text fields; inspecting subtree before typing.".into(),
+                        reason: "Multiple plausible text fields; inspecting subtree before typing."
+                            .into(),
                     },
                     candidates: ranked,
                 }
@@ -605,7 +630,10 @@ fn interpret_click_ranking(target: &str, ranked: Vec<ScoredCandidate>) -> Contro
             need: EvidenceNeed::TargetedUia {
                 roles: vec!["btn".into(), "tab".into(), "link".into(), "menu".into()],
                 name_hint: Some(target.to_string()),
-                reason: format!("Control '{}' not confidently matched in current UIA snapshot.", target),
+                reason: format!(
+                    "Control '{}' not confidently matched in current UIA snapshot.",
+                    target
+                ),
             },
             candidates: ranked,
         };
@@ -638,7 +666,10 @@ fn interpret_click_ranking(target: &str, ranked: Vec<ScoredCandidate>) -> Contro
         ControllerDecision::GatherEvidence {
             need: EvidenceNeed::InspectAmbiguous {
                 candidate_ids: ids,
-                reason: format!("Ambiguous click match for '{}'; inspecting context first.", target),
+                reason: format!(
+                    "Ambiguous click match for '{}'; inspecting context first.",
+                    target
+                ),
             },
             candidates: ranked,
         }
@@ -679,8 +710,19 @@ fn strip_conversational_prefix(mut s: &str) -> &str {
     loop {
         let before = s;
         for p in [
-            "uh, ", "uh ", "um, ", "um ", "okay, ", "okay ", "ok, ", "ok ", "please ",
-            "can you ", "could you ", "just ", "now ",
+            "uh, ",
+            "uh ",
+            "um, ",
+            "um ",
+            "okay, ",
+            "okay ",
+            "ok, ",
+            "ok ",
+            "please ",
+            "can you ",
+            "could you ",
+            "just ",
+            "now ",
         ] {
             if let Some(rest) = s.strip_prefix(p) {
                 s = rest.trim_start();
@@ -781,7 +823,12 @@ pub fn resolve_nested_reply_editor<'a>(
     let editors: Vec<&UiNode> = snap
         .nodes
         .iter()
-        .filter(|n| n.is_enabled && !n.is_protected && !n.rect.is_empty() && matches!(n.role.as_str(), "edit" | "combo"))
+        .filter(|n| {
+            n.is_enabled
+                && !n.is_protected
+                && !n.rect.is_empty()
+                && matches!(n.role.as_str(), "edit" | "combo")
+        })
         .filter(|n| {
             let low = n.name.to_ascii_lowercase();
             !low.contains("search") && !low.contains("address") && !low.contains("url")
@@ -839,7 +886,10 @@ fn contains_word_phrase(haystack: &str, needle: &str) -> bool {
     haystack.match_indices(needle).any(|(i, _)| {
         let is_w = |c: char| c.is_alphanumeric() || c == '_';
         !haystack[..i].chars().next_back().is_some_and(is_w)
-            && !haystack[i + needle.len()..].chars().next().is_some_and(is_w)
+            && !haystack[i + needle.len()..]
+                .chars()
+                .next()
+                .is_some_and(is_w)
     })
 }
 
@@ -872,13 +922,51 @@ mod tests {
                 hwnd: 100,
                 title: "WhatsApp".into(),
                 process_name: "Dia.exe".into(),
-                rect: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1080,
+                },
                 ..Default::default()
             },
             nodes: vec![
-                make_node("e5", "edit", "Search or ask anything", Rect { left: 300, top: 18, right: 1200, bottom: 52 }, false),
-                make_node("e32", "edit", "Search or start a new chat", Rect { left: 40, top: 110, right: 420, bottom: 148 }, false),
-                make_node("e47", "btn", "New chat", Rect { left: 380, top: 70, right: 410, bottom: 100 }, false),
+                make_node(
+                    "e5",
+                    "edit",
+                    "Search or ask anything",
+                    Rect {
+                        left: 300,
+                        top: 18,
+                        right: 1200,
+                        bottom: 52,
+                    },
+                    false,
+                ),
+                make_node(
+                    "e32",
+                    "edit",
+                    "Search or start a new chat",
+                    Rect {
+                        left: 40,
+                        top: 110,
+                        right: 420,
+                        bottom: 148,
+                    },
+                    false,
+                ),
+                make_node(
+                    "e47",
+                    "btn",
+                    "New chat",
+                    Rect {
+                        left: 380,
+                        top: 70,
+                        right: 410,
+                        bottom: 100,
+                    },
+                    false,
+                ),
             ],
             ..Default::default()
         };
@@ -891,7 +979,10 @@ mod tests {
                 candidates,
             } => {
                 assert!(roles.iter().any(|r| r == "edit"));
-                assert!(candidates[0].is_none_of_these, "NoneOfThese must beat search bars!");
+                assert!(
+                    candidates[0].is_none_of_these,
+                    "NoneOfThese must beat search bars!"
+                );
             }
             other => panic!("expected TargetedUia GatherEvidence, got {other:?}"),
         }
@@ -904,14 +995,63 @@ mod tests {
                 hwnd: 100,
                 title: "WhatsApp".into(),
                 process_name: "Dia.exe".into(),
-                rect: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1080,
+                },
                 ..Default::default()
             },
             nodes: vec![
-                make_node("e5", "edit", "Search or ask anything", Rect { left: 300, top: 18, right: 1200, bottom: 52 }, false),
-                make_node("e32", "edit", "Search or start a new chat", Rect { left: 40, top: 110, right: 420, bottom: 148 }, false),
-                make_node("e68", "edit", "Type a message", Rect { left: 500, top: 980, right: 1750, bottom: 1030 }, false),
-                make_node("e73", "btn", "Send", Rect { left: 1770, top: 980, right: 1830, bottom: 1030 }, false),
+                make_node(
+                    "e5",
+                    "edit",
+                    "Search or ask anything",
+                    Rect {
+                        left: 300,
+                        top: 18,
+                        right: 1200,
+                        bottom: 52,
+                    },
+                    false,
+                ),
+                make_node(
+                    "e32",
+                    "edit",
+                    "Search or start a new chat",
+                    Rect {
+                        left: 40,
+                        top: 110,
+                        right: 420,
+                        bottom: 148,
+                    },
+                    false,
+                ),
+                make_node(
+                    "e68",
+                    "edit",
+                    "Type a message",
+                    Rect {
+                        left: 500,
+                        top: 980,
+                        right: 1750,
+                        bottom: 1030,
+                    },
+                    false,
+                ),
+                make_node(
+                    "e73",
+                    "btn",
+                    "Send",
+                    Rect {
+                        left: 1770,
+                        top: 980,
+                        right: 1830,
+                        bottom: 1030,
+                    },
+                    false,
+                ),
             ],
             ..Default::default()
         };
@@ -947,20 +1087,63 @@ mod tests {
                 hwnd: 200,
                 title: "Niko Omilana - YouTube".into(),
                 process_name: "Dia.exe".into(),
-                rect: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1080,
+                },
                 ..Default::default()
             },
             nodes: vec![
-                make_node("e10", "btn", "Latest", Rect { left: 300, top: 340, right: 380, bottom: 375 }, false),
-                make_node("e11", "btn", "Popular", Rect { left: 390, top: 340, right: 470, bottom: 375 }, false),
-                make_node("e12", "btn", "Oldest", Rect { left: 480, top: 340, right: 560, bottom: 375 }, false),
+                make_node(
+                    "e10",
+                    "btn",
+                    "Latest",
+                    Rect {
+                        left: 300,
+                        top: 340,
+                        right: 380,
+                        bottom: 375,
+                    },
+                    false,
+                ),
+                make_node(
+                    "e11",
+                    "btn",
+                    "Popular",
+                    Rect {
+                        left: 390,
+                        top: 340,
+                        right: 470,
+                        bottom: 375,
+                    },
+                    false,
+                ),
+                make_node(
+                    "e12",
+                    "btn",
+                    "Oldest",
+                    Rect {
+                        left: 480,
+                        top: 340,
+                        right: 560,
+                        bottom: 375,
+                    },
+                    false,
+                ),
             ],
             ..Default::default()
         };
 
         let ev = SteerEvent::voice_final("Click Popular", 2);
         match decide(&ev, Some(&snap), None) {
-            ControllerDecision::ExecuteLocal { tool, args, confidence, .. } => {
+            ControllerDecision::ExecuteLocal {
+                tool,
+                args,
+                confidence,
+                ..
+            } => {
                 assert_eq!(tool, "click");
                 assert_eq!(args["id"], "e11");
                 assert!(confidence >= 0.78);
@@ -969,7 +1152,11 @@ mod tests {
         }
 
         assert_eq!(
-            decide(&SteerEvent::voice_final("What's left?", 2), Some(&snap), None),
+            decide(
+                &SteerEvent::voice_final("What's left?", 2),
+                Some(&snap),
+                None
+            ),
             ControllerDecision::AnswerStatus
         );
     }
@@ -978,29 +1165,62 @@ mod tests {
 /// Bind a reply draft only when the active reply banner uniquely anchors an editor.
 /// Never turn an ambiguous typed request into a send or erase an existing draft.
 pub(crate) fn bind_reply_draft(
-    goal: &str, snap: &UiSnapshot, args: &mut Value,
+    goal: &str,
+    snap: &UiSnapshot,
+    args: &mut Value,
 ) -> Result<(), &'static str> {
     let lower = goal.to_lowercase();
-    if !args.is_object() { return Err("Missing draft parameters."); }
-    if !lower.split_whitespace().any(|w| matches!(w, "reply" | "respond" | "replying")) {
+    if !args.is_object() {
+        return Err("Missing draft parameters.");
+    }
+    if !lower
+        .split_whitespace()
+        .any(|w| matches!(w, "reply" | "respond" | "replying"))
+    {
         return Ok(());
     }
-    let editors = snap.nodes.iter().filter(|n| n.role == "edit" && n.is_enabled && !n.rect.is_empty()
-        && ["comment", "reply"].iter().any(|s| n.name.to_ascii_lowercase().contains(s)));
-    if editors.clone().count() < 2 { return Ok(()); }
-    let mut banners = snap.nodes.iter().filter(|n| n.name.to_ascii_lowercase().starts_with("replying to ")
-        && !n.rect.is_empty() && n.role != "edit");
-    let missing = "Cannot verify a unique nested reply editor. Refresh the reply thread before typing.";
+    let editors = snap.nodes.iter().filter(|n| {
+        n.role == "edit"
+            && n.is_enabled
+            && !n.rect.is_empty()
+            && ["comment", "reply"]
+                .iter()
+                .any(|s| n.name.to_ascii_lowercase().contains(s))
+    });
+    if editors.clone().count() < 2 {
+        return Ok(());
+    }
+    let mut banners = snap.nodes.iter().filter(|n| {
+        n.name.to_ascii_lowercase().starts_with("replying to ")
+            && !n.rect.is_empty()
+            && n.role != "edit"
+    });
+    let missing =
+        "Cannot verify a unique nested reply editor. Refresh the reply thread before typing.";
     let banner = banners.next().ok_or(missing)?;
     let target = resolve_nested_reply_editor(snap, None, None).ok_or(missing)?;
     let mut nearby = editors.filter(|n| (0..=160).contains(&(n.rect.top - banner.rect.bottom)));
-    if banners.next().is_some() || nearby.next().is_none_or(|n| n.id != target.id) || nearby.next().is_some()
-        || target.is_protected || target.id.is_empty()
+    if banners.next().is_some()
+        || nearby.next().is_none_or(|n| n.id != target.id)
+        || nearby.next().is_some()
+        || target.is_protected
+        || target.id.is_empty()
         || args["press_enter"].as_bool().unwrap_or(false)
-        || (args["clear"].as_bool().unwrap_or(false) && target.value.as_deref().is_none_or(|v| !v.is_empty()))
-    { return Err(missing); }
-    if lower.split_whitespace().filter(|w| w.starts_with('@'))
-        .any(|w| !banner.name.to_lowercase().contains(w.trim_end_matches([',','.','?']))) {
+        || (args["clear"].as_bool().unwrap_or(false)
+            && target.value.as_deref().is_none_or(|v| !v.is_empty()))
+    {
+        return Err(missing);
+    }
+    if lower
+        .split_whitespace()
+        .filter(|w| w.starts_with('@'))
+        .any(|w| {
+            !banner
+                .name
+                .to_lowercase()
+                .contains(w.trim_end_matches([',', '.', '?']))
+        })
+    {
         return Err(missing);
     }
     args["id"] = json!(target.id);

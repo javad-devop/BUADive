@@ -45,6 +45,7 @@ The installer adds a per-user desktop entry and icon. A packaged binary can also
 | Session | Capture and input | Navigation |
 | --- | --- | --- |
 | Hyprland | Install grim and gtk-layer-shell. Uses Wayland virtual pointer and keyboard protocols. | hyprctl provides window geometry, focus, tiling, move, resize, workspace and monitor dispatch. Minimize parks the window on `special:buadive`. Restore brings it to the active workspace. |
+| Niri | grim, gtk-layer-shell and virtual input protocols | niri msg provides window focus, close, column/window move, swap, resize, floating, workspace and monitor dispatch |
 | Sway | grim, gtk-layer-shell and virtual input protocols | swaymsg for workspace, tile, floating and resize actions |
 | Plasma Wayland | KDE portal, PipeWire, GStreamer and gtk-layer-shell | KWin global actions for available workspace and window operations. Alt+F1 opens the launcher where configured. |
 | GNOME Wayland | GNOME portal, PipeWire, GStreamer and XWayland for overlays | Shell shortcuts including Super+A, workspace bindings and directional snapping. A tray host needs an extension on some desktops. |
@@ -97,6 +98,21 @@ each short group of keys. Menus and unfamiliar boards use the planner.
 When streaming is available, a complete validated directional key can
 run before the final response. Reasoning text never supplies commands.
 
+## Dynamic Notch placement
+
+The notch is centered by default. For a laptop with a centered camera cutout,
+set `BUADIVE_NOTCH_POSITION=left:80` or `right:80` before starting BUA Dive.
+The number is the distance in logical pixels from the screen center to the
+nearest edge of the notch. Use half the cutout width plus the gap you want.
+The notch expands away from the cutout. If space runs out, it stops at the
+screen edge and the clearance shrinks. Unset or invalid values keep it centered.
+
+On Wayland with gtk-layer-shell, the notch normally sits below a reserved top
+bar. Set `BUADIVE_NOTCH_OVER_BAR=1` to use the full output instead. This can
+cover bar controls but does not change the space reserved for other windows.
+X11 already positions from the screen edge. Both options apply only to the top
+notch; the bottom notch stays centered.
+
 ## Navigation and stop controls
 
 Try “switch to workspace 3”, “move this window to workspace 2”, “move tile left”, or “open app launcher”. These shortcuts wait for a complete utterance. Layout actions operate on the focused window. On standalone compositors the launcher search starts with fuzzel, wofi and rofi. A nonstandard launcher can be opened through a configured desktop shortcut.
@@ -113,7 +129,7 @@ On Wayland, bind a stop shortcut before running tasks. Global Esc detection is a
 
 ## Data and verification
 
-Settings and API keys live in `$XDG_CONFIG_HOME/BUADive-Computer` (default `~/.config/BUADive-Computer`). Voice models, native libraries and staged updates use `$XDG_DATA_HOME/BUADive-Computer` (default `~/.local/share/BUADive-Computer`). The built-in voice downloads target glibc x86-64 and AArch64. Other CPUs and musl distributions need compatible native speech libraries. Microphone capture uses CPAL and ALSA.
+Saving provider API keys requires an unlocked Secret Service provider such as GNOME Keyring on the session D-Bus. CLI logins do not require a keyring through BUA Dive. Settings live in `$XDG_CONFIG_HOME/BUADive-Computer` (default `~/.config/BUADive-Computer`). Voice models, native libraries and staged updates use `$XDG_DATA_HOME/BUADive-Computer` (default `~/.local/share/BUADive-Computer`). The built-in voice downloads target glibc x86-64 and AArch64. Other CPUs and musl distributions need compatible native speech libraries. Microphone capture uses CPAL and ALSA.
 
 Run the suite in an isolated display. It uses disposable GTK controls and changes that display's clipboard and pointer.
 

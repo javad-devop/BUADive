@@ -1,4 +1,4 @@
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use chrono::{Local, NaiveDateTime, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -90,7 +90,12 @@ impl MemoryStore {
     /// `recent-tabs.json`, and all topic notes in `notes/`) and re-initializes clean headers.
     pub fn clear_all(&self) -> Result<usize> {
         let mut cleared = 0usize;
-        for name in ["scratchpad.md", "memory.md", "session-log.md", "recent-tabs.json"] {
+        for name in [
+            "scratchpad.md",
+            "memory.md",
+            "session-log.md",
+            "recent-tabs.json",
+        ] {
             let p = self.root.join(name);
             if p.is_file() && fs::remove_file(&p).is_ok() {
                 cleared += 1;
@@ -115,14 +120,20 @@ impl MemoryStore {
         let key = key.trim();
         let content = content.trim();
         if key.is_empty() || content.is_empty() {
-            return Err(anyhow!("memory_save requires non-empty 'key' and 'content'"));
+            return Err(anyhow!(
+                "memory_save requires non-empty 'key' and 'content'"
+            ));
         }
         let stamp = Local::now().format("%Y-%m-%d %H:%M").to_string();
         match kind.trim().to_ascii_lowercase().as_str() {
             "scratchpad" | "scratch" | "task" => {
                 let path = self.root.join("scratchpad.md");
                 let existing = fs::read_to_string(&path).unwrap_or_default();
-                let updated = upsert_markdown_section(&existing, key, &format!("_Updated {}_\n{}", stamp, content));
+                let updated = upsert_markdown_section(
+                    &existing,
+                    key,
+                    &format!("_Updated {}_\n{}", stamp, content),
+                );
                 fs::write(&path, updated)?;
                 Ok(format!("Saved '{}' to scratchpad.md", key))
             }
@@ -156,7 +167,11 @@ impl MemoryStore {
             let stamp = Local::now().format("%Y-%m-%d %H:%M:%S");
             let g_clean = goal.replace('\n', " ");
             let s_clean = summary.replace('\n', " ");
-            let _ = writeln!(f, "- [{}] **Goal**: {} | **Result**: {}", stamp, g_clean, s_clean);
+            let _ = writeln!(
+                f,
+                "- [{}] **Goal**: {} | **Result**: {}",
+                stamp, g_clean, s_clean
+            );
         }
     }
 
@@ -204,7 +219,17 @@ impl MemoryStore {
                 w.len() >= 2
                     && !matches!(
                         *w,
-                        "the" | "and" | "for" | "that" | "this" | "with" | "from" | "what" | "was" | "were" | "did"
+                        "the"
+                            | "and"
+                            | "for"
+                            | "that"
+                            | "this"
+                            | "with"
+                            | "from"
+                            | "what"
+                            | "was"
+                            | "were"
+                            | "did"
                     )
             })
             .map(|w| w.to_string())
@@ -309,10 +334,25 @@ impl MemoryStore {
         visits.retain(|v| now.saturating_sub(v.timestamp_epoch) <= 6 * 3600);
 
         let eff_low = effective_tab.to_lowercase();
+        // Prevent cross-site pollution: never associate a URL/host from one known brand
+        // (e.g. youtube.com) with a tab title that explicitly belongs to another brand (e.g. GitHub)!
+        let url_brand = host
+            .as_deref()
+            .and_then(detect_known_site_brand)
+            .or_else(|| clean_url.as_deref().and_then(detect_known_site_brand));
+        let title_brand =
+            detect_known_site_brand(&effective_tab).or_else(|| detect_known_site_brand(win_trim));
+        let (clean_url, host) = match (url_brand, title_brand) {
+            (Some(ub), Some(tb)) if ub != tb => (None, None),
+            _ => (clean_url, host),
+        };
+
         let mut preserved_url = clean_url.clone();
         let mut preserved_host = host.clone();
         if let Some(pos) = visits.iter().position(|v| {
-            let same_host = host.is_some() && v.host == host && v.tab_title.eq_ignore_ascii_case(&effective_tab);
+            let same_host = host.is_some()
+                && v.host == host
+                && v.tab_title.eq_ignore_ascii_case(&effective_tab);
             let same_tab = !eff_low.is_empty()
                 && v.tab_title.to_lowercase() == eff_low
                 && v.process_name.eq_ignore_ascii_case(process_name.trim());
@@ -320,10 +360,15 @@ impl MemoryStore {
             same_host || same_tab || same_url
         }) {
             let old = visits.remove(pos);
-            if preserved_url.is_none() {
+            let old_brand = old.host.as_deref().and_then(detect_known_site_brand);
+            let old_conflicts = match (old_brand, title_brand) {
+                (Some(ob), Some(tb)) if ob != tb => true,
+                _ => false,
+            };
+            if preserved_url.is_none() && !old_conflicts {
                 preserved_url = old.url;
             }
-            if preserved_host.is_none() {
+            if preserved_host.is_none() && !old_conflicts {
                 preserved_host = old.host;
             }
         }
@@ -365,6 +410,26 @@ impl MemoryStore {
             .collect()
     }
 
+    /// Returns the most recently recorded host for an exact live tab title (ignoring browser
+    /// space prefixes like `"Main: "` and unread prefixes like `"(3) "`), so `switch_tab` never
+    /// mistakenly switches a known `github.com` tab when looking for `"youtube"`.
+    pub fn host_for_tab_title(&self, tab_title: &str) -> Option<String> {
+        let target = normalize_tab_match_key(tab_title);
+        if target.len() < 2 {
+            return None;
+        }
+        for visit in self.recent_visits(6 * 3600, 30) {
+            let v_tab = normalize_tab_match_key(&visit.tab_title);
+            let v_win = normalize_tab_match_key(&visit.window_title);
+            if v_tab == target || v_win == target {
+                if let Some(h) = visit.host {
+                    return Some(h);
+                }
+            }
+        }
+        None
+    }
+
     /// Looks up recently observed tab titles matching a site name, domain, or keyword
     /// (e.g. `"youtube"` -> `["(39) lofi music"]`, `"github"` -> `["AliSharjeell/BUADive..."]`),
     /// newest first, so `switch_tab` finds existing tabs even when the tab title omits the brand name!
@@ -389,13 +454,19 @@ impl MemoryStore {
                 continue;
             }
             if !visit.tab_title.is_empty()
-                && !titles.iter().any(|t: &String| t.to_lowercase() == visit.tab_title.to_lowercase())
+                && !is_generic_tab_title(&visit.tab_title)
+                && !titles
+                    .iter()
+                    .any(|t: &String| t.to_lowercase() == visit.tab_title.to_lowercase())
             {
                 titles.push(visit.tab_title.clone());
             }
             let stripped = strip_browser_space_prefix(&visit.window_title);
             if !stripped.is_empty()
-                && !titles.iter().any(|t: &String| t.to_lowercase() == stripped.to_lowercase())
+                && !is_generic_tab_title(&stripped)
+                && !titles
+                    .iter()
+                    .any(|t: &String| t.to_lowercase() == stripped.to_lowercase())
             {
                 titles.push(stripped);
             }
@@ -417,7 +488,8 @@ impl MemoryStore {
                 .rev()
                 .take(4)
                 .map(|(h, b)| {
-                    let body_short: String = b.trim().replace('\n', " ").chars().take(150).collect();
+                    let body_short: String =
+                        b.trim().replace('\n', " ").chars().take(150).collect();
                     format!("- {}: {}", h.trim_start_matches('#').trim(), body_short)
                 })
                 .collect();
@@ -438,7 +510,8 @@ impl MemoryStore {
                 .take(4)
                 .map(|(h, b)| {
                     let clean_h = h.trim_start_matches('#').trim();
-                    let body_short: String = b.trim().replace('\n', " ").chars().take(120).collect();
+                    let body_short: String =
+                        b.trim().replace('\n', " ").chars().take(120).collect();
                     format!("- {}: {}", clean_h, body_short)
                 })
                 .collect();
@@ -464,7 +537,9 @@ impl MemoryStore {
                     }
                 })
                 .collect();
-            out.push_str("[RECENT TABS & APPS (last 30m — prefer switch_tab over opening duplicate tabs)]: ");
+            out.push_str(
+                "[RECENT TABS & APPS (last 30m — prefer switch_tab over opening duplicate tabs)]: ",
+            );
             out.push_str(&items.join(" | "));
             out.push('\n');
         }
@@ -535,6 +610,68 @@ fn strip_browser_space_prefix(title: &str) -> String {
     t.to_string()
 }
 
+pub fn normalize_tab_match_key(title: &str) -> String {
+    let stripped = strip_browser_space_prefix(title);
+    let mut s = stripped.trim();
+    // Strip leading unread counter like "(39) " or "(170) "
+    if let Some(rest) = s.strip_prefix('(') {
+        if let Some((digits, after)) = rest.split_once(')') {
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                s = after.trim();
+            }
+        }
+    }
+    s.to_lowercase()
+}
+
+pub fn detect_known_site_brand(text: &str) -> Option<&'static str> {
+    let low = text.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    const BRANDS: &[(&str, &[&str])] = &[
+        ("youtube", &["youtube.com", "youtu.be", "youtube"]),
+        ("github", &["github.com", "github"]),
+        ("whatsapp", &["web.whatsapp.com", "whatsapp"]),
+        ("docs", &["docs.google.com", "google docs"]),
+        ("sheets", &["sheets.google.com", "google sheets"]),
+        ("slides", &["slides.google.com", "google slides"]),
+        ("drive", &["drive.google.com", "google drive"]),
+        ("gmail", &["mail.google.com", "gmail"]),
+        ("excalidraw", &["excalidraw.com", "excalidraw"]),
+        ("chess", &["chess.com"]),
+        ("linkedin", &["linkedin.com", "linkedin"]),
+        ("huggingface", &["huggingface.co", "hugging face"]),
+        ("chatgpt", &["chatgpt.com", "chatgpt"]),
+        ("claude", &["claude.ai"]),
+        ("gemini", &["gemini.google.com"]),
+        ("reddit", &["reddit.com", "reddit"]),
+        ("figma", &["figma.com", "figma"]),
+        ("notion", &["notion.so", "notion"]),
+    ];
+    for (brand, needles) in BRANDS {
+        if needles.iter().any(|n| low.contains(n)) {
+            return Some(*brand);
+        }
+    }
+    None
+}
+
+fn is_generic_tab_title(title: &str) -> bool {
+    let k = normalize_tab_match_key(title);
+    matches!(
+        k.as_str(),
+        "" | "new tab"
+            | "untitled"
+            | "feed"
+            | "home"
+            | "settings"
+            | "profile"
+            | "dashboard"
+            | "notifications"
+    )
+}
+
 fn expand_site_aliases(q: &str) -> Vec<String> {
     let mut terms = vec![q.to_string()];
     let extras: &[&str] = match q {
@@ -590,7 +727,13 @@ fn parse_session_log_age_secs(line: &str, now_epoch: i64) -> Option<i64> {
 fn sanitize_slug(raw: &str) -> String {
     let slug: String = raw
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
         .collect();
     let trimmed = slug.trim_matches('-');
     if trimmed.is_empty() {
@@ -677,7 +820,9 @@ mod tests {
     fn unicode_memory_and_tab_search_preserve_display_case() {
         let dir = std::env::temp_dir().join(format!("buadive-unicode-{}", uuid::Uuid::new_v4()));
         let store = MemoryStore::in_dir(dir.clone());
-        store.save("memory", "Встреча с Иваном", "José's café order").unwrap();
+        store
+            .save("memory", "Встреча с Иваном", "José's café order")
+            .unwrap();
         for query in ["встреча иваном", "JOSÉ CAFÉ"] {
             let hits = store.search(query, 5).unwrap();
             assert!(hits.iter().any(|h| h.snippet.contains("José's café order")));
@@ -695,13 +840,25 @@ mod tests {
         let store = MemoryStore::in_dir(dir.clone());
 
         store
-            .save("memory", "Message for Ahmad", "Tell Ahmad the build ships at 8 PM sharp.")
+            .save(
+                "memory",
+                "Message for Ahmad",
+                "Tell Ahmad the build ships at 8 PM sharp.",
+            )
             .unwrap();
         store
-            .save("scratchpad", "Active Task", "Step 1: check Gmail, Step 2: reply to Ahmad")
+            .save(
+                "scratchpad",
+                "Active Task",
+                "Step 1: check Gmail, Step 2: reply to Ahmad",
+            )
             .unwrap();
         store
-            .save("scratchpad", "Active Task", "Step 2: reply to Ahmad on WhatsApp")
+            .save(
+                "scratchpad",
+                "Active Task",
+                "Step 2: reply to Ahmad on WhatsApp",
+            )
             .unwrap();
         store.append_session_turn("Open Gmail", "Summarized 4 emails including NayaPay.");
 
@@ -750,12 +907,60 @@ mod tests {
         assert!(!ctx2.contains("BUA Dive"));
 
         // Verify clear_all wipes scratchpad, long-term memory, session log, notes, and recent tabs!
-        store.save("note", "Project Ideas", "Some saved topic note").unwrap();
+        store
+            .save("note", "Project Ideas", "Some saved topic note")
+            .unwrap();
         let cleared = store.clear_all().unwrap();
         assert!(cleared >= 4);
         assert!(store.search("Ahmad", 5).unwrap().is_empty());
         assert!(store.recent_visits(3600, 10).is_empty());
         assert!(store.compact_prompt_context(1600).trim().is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guards_against_cross_site_tab_pollution_and_tracks_exact_hosts() {
+        let dir = std::env::temp_dir().join(format!("buadive-tabguard-{}", uuid::Uuid::new_v4()));
+        let store = MemoryStore::in_dir(dir.clone());
+
+        store.record_visit(
+            Some("https://www.youtube.com/@alisharjeelofficial"),
+            "Ali Sharjeel",
+            "Main: Ali Sharjeel - YouTube",
+            "Dia.exe",
+        );
+        store.record_visit(
+            Some("https://github.com/AliSharjeell"),
+            "AliSharjeell (Ali Sharjeel)",
+            "Main: AliSharjeell (Ali Sharjeel)",
+            "Dia.exe",
+        );
+        // Attempted cross-site corruption: youtube URL paired with a GitHub title must NOT bind!
+        store.record_visit(
+            Some("https://www.youtube.com/"),
+            "Pull requests · GitHub",
+            "Main: Pull requests · GitHub",
+            "Dia.exe",
+        );
+
+        assert_eq!(
+            store
+                .host_for_tab_title("AliSharjeell (Ali Sharjeel)")
+                .as_deref(),
+            Some("github.com")
+        );
+        assert_eq!(store.host_for_tab_title("Pull requests · GitHub"), None);
+        assert_eq!(normalize_tab_match_key("Main: (169) WhatsApp"), "whatsapp");
+        assert_ne!(
+            normalize_tab_match_key("Ali Sharjeel"),
+            normalize_tab_match_key("AliSharjeell (Ali Sharjeel)")
+        );
+        assert_eq!(detect_known_site_brand("github.com"), Some("github"));
+        assert_eq!(
+            detect_known_site_brand("https://www.youtube.com/"),
+            Some("youtube")
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

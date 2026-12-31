@@ -6,16 +6,57 @@
 /// "berhenti di halaman tiga" and "batalkan pesanan" are ordinary requests and must not match.
 /// A bare "batalkan" is not a hard cancel because it is also how "batalkan pesanan" starts.
 const PHRASES: &[(&str, &[&str])] = &[
-    ("stop", &[
-        "berhenti", "stop", "setop", "hentikan", "hentikan itu", "hentikan ini",
-        "berhenti menggambar", "berhenti mengetik", "berhenti mengklik",
-    ]),
+    (
+        "stop",
+        &[
+            "berhenti",
+            "stop",
+            "setop",
+            "hentikan",
+            "hentikan itu",
+            "hentikan ini",
+            "berhenti menggambar",
+            "berhenti mengetik",
+            "berhenti mengklik",
+        ],
+    ),
     ("cancel", &["batal"]),
-    ("stop everything", &["berhenti semua", "hentikan semua", "hentikan semuanya", "batalkan semua", "batalkan semuanya"]),
+    (
+        "stop everything",
+        &[
+            "berhenti semua",
+            "hentikan semua",
+            "hentikan semuanya",
+            "batalkan semua",
+            "batalkan semuanya",
+        ],
+    ),
     ("wait", &["tunggu", "tunggu sebentar", "sebentar"]),
-    ("scratch that", &["batalkan", "batalkan itu", "batalkan ini", "lupakan", "lupakan itu", "lupakan saja"]),
-    ("never mind", &["tidak jadi", "nggak jadi", "enggak jadi", "gak jadi", "ga jadi"]),
-    ("cancel previous task", &["batalkan tugas sebelumnya", "lupakan tugas sebelumnya"]),
+    (
+        "scratch that",
+        &[
+            "batalkan",
+            "batalkan itu",
+            "batalkan ini",
+            "lupakan",
+            "lupakan itu",
+            "lupakan saja",
+        ],
+    ),
+    (
+        "never mind",
+        &[
+            "tidak jadi",
+            "nggak jadi",
+            "enggak jadi",
+            "gak jadi",
+            "ga jadi",
+        ],
+    ),
+    (
+        "cancel previous task",
+        &["batalkan tugas sebelumnya", "lupakan tugas sebelumnya"],
+    ),
 ];
 
 const LEADING_FILLERS: &[&str] = &["oke", "eh", "tolong", "ayo", "sudah", "udah"];
@@ -38,7 +79,10 @@ pub fn command(raw: &str) -> Option<&'static str> {
     let mut rest = words.as_slice();
     loop {
         let text = rest.join(" ");
-        if let Some((english, _)) = PHRASES.iter().find(|(_, forms)| forms.contains(&text.as_str())) {
+        if let Some((english, _)) = PHRASES
+            .iter()
+            .find(|(_, forms)| forms.contains(&text.as_str()))
+        {
             return Some(*english);
         }
         rest = match rest {
@@ -50,16 +94,29 @@ pub fn command(raw: &str) -> Option<&'static str> {
 }
 
 const REFUSALS: &[&str] = &[
-    "jangan", "tidak", "nggak", "enggak", "ngga", "gak", "ga", "tak", "bukan",
-    "batal", "batalkan", "berhenti", "hentikan", "tolak",
+    "jangan", "tidak", "nggak", "enggak", "ngga", "gak", "ga", "tak", "bukan", "batal", "batalkan",
+    "berhenti", "hentikan", "tolak",
 ];
-const APPROVALS: &[&str] = &["ya", "iya", "oke", "setuju", "lanjut", "lanjutkan", "boleh", "silakan", "izinkan"];
+const APPROVALS: &[&str] = &[
+    "ya",
+    "iya",
+    "oke",
+    "setuju",
+    "lanjut",
+    "lanjutkan",
+    "boleh",
+    "silakan",
+    "izinkan",
+];
 
 /// The answer to a yes or no question. One refusal is enough, but an approval must contain nothing
 /// else, because "ya" also ends ordinary sentences: "Itu apa ya?"
 pub fn answer(raw: &str) -> Option<bool> {
     let text = raw.to_lowercase();
-    let mut words = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).peekable();
+    let mut words = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .peekable();
     words.peek()?;
     if words.clone().any(|w| REFUSALS.contains(&w)) {
         return Some(false);
@@ -73,7 +130,14 @@ mod tests {
 
     #[test]
     fn a_refusal_wins_and_an_approval_must_stand_alone() {
-        for text in ["Jangan", "Oke, jangan", "Ya, jangan dikirim", "Tidak.", "Gak usah", "Batalkan saja"] {
+        for text in [
+            "Jangan",
+            "Oke, jangan",
+            "Ya, jangan dikirim",
+            "Tidak.",
+            "Gak usah",
+            "Batalkan saja",
+        ] {
             assert_eq!(answer(text), Some(false), "{text}");
         }
         for text in ["Ya", "Iya, lanjutkan.", "Oke, boleh", "Setuju"] {

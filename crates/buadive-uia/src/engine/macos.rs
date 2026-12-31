@@ -1,15 +1,15 @@
 //! macOS Accessibility backend. Lives on the engine's worker thread.
 //! `hwnd` is a CGWindowID and every coordinate is a global point with a top-left origin.
 use super::{
-    is_browser_process, is_worth_showing, is_zero_uia_gpu_process, rect_intersects_viewport,
-    score_browser_tab_match, NodeFilter, UiaActionResult,
+    NodeFilter, UiaActionResult, is_browser_process, is_worth_showing, is_zero_uia_gpu_process,
+    rect_intersects_viewport, score_browser_tab_match,
 };
 use crate::ax::{self, Element};
 use crate::types::{
-    verify_live_target, BrowserTab, Rect, TargetVerification, UiAction, UiLayer, UiNode,
-    UiSnapshot, WindowInfo,
+    BrowserTab, Rect, TargetVerification, UiAction, UiLayer, UiNode, UiSnapshot, WindowInfo,
+    verify_live_target,
 };
-use anyhow::{anyhow, bail, Result};
+use anyhow::{Result, anyhow, bail};
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -36,7 +36,11 @@ impl ScreenWindow {
         WindowInfo {
             hwnd: self.id,
             // Window titles need Screen Recording access. The app name is the best substitute.
-            title: if self.title.is_empty() { self.owner.clone() } else { self.title },
+            title: if self.title.is_empty() {
+                self.owner.clone()
+            } else {
+                self.title
+            },
             process_name: self.owner,
             class_name: String::new(),
             rect: self.rect,
@@ -49,8 +53,11 @@ impl ScreenWindow {
 
 /// Front to back.
 fn screen_windows(option: CGWindowListOption, relative_to: u32) -> Vec<ScreenWindow> {
-    let Some(list) = CGWindowListCopyWindowInfo(option, relative_to) else { return Vec::new() };
-    let list = unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(list) };
+    let Some(list) = CGWindowListCopyWindowInfo(option, relative_to) else {
+        return Vec::new();
+    };
+    let list =
+        unsafe { CFRetained::cast_unchecked::<CFArray<CFDictionary<CFString, CFType>>>(list) };
     list.iter().filter_map(|w| parse_window(&w)).collect()
 }
 
@@ -66,7 +73,14 @@ fn parse_window(w: &CFDictionary<CFString, CFType>) -> Option<ScreenWindow> {
     }
     let bounds = get("kCGWindowBounds")?.downcast::<CFDictionary>().ok()?;
     let bounds = unsafe { CFRetained::cast_unchecked::<CFDictionary<CFString, CFNumber>>(bounds) };
-    let side = |key| Some(bounds.get(&CFString::from_static_str(key))?.as_f64()?.round() as i32);
+    let side = |key| {
+        Some(
+            bounds
+                .get(&CFString::from_static_str(key))?
+                .as_f64()?
+                .round() as i32,
+        )
+    };
     let (x, y) = (side("X")?, side("Y")?);
     Some(ScreenWindow {
         id: int("kCGWindowNumber")? as isize,
@@ -74,7 +88,12 @@ fn parse_window(w: &CFDictionary<CFString, CFType>) -> Option<ScreenWindow> {
         layer: int("kCGWindowLayer").unwrap_or(0) as i32,
         owner: string("kCGWindowOwnerName"),
         title: string("kCGWindowName"),
-        rect: Rect { left: x, top: y, right: x + side("Width")?, bottom: y + side("Height")? },
+        rect: Rect {
+            left: x,
+            top: y,
+            right: x + side("Width")?,
+            bottom: y + side("Height")?,
+        },
     })
 }
 
@@ -103,15 +122,23 @@ pub fn foreground_window() -> Option<WindowInfo> {
 }
 
 fn foreground() -> Option<(ScreenWindow, Option<Element>)> {
-    let mut windows: Vec<_> = on_screen().into_iter().filter(|w| is_app_layer(w.layer)).collect();
-    let pid = ax::focused_app_pid()
-        .or_else(|| windows.iter().find(|w| w.layer == 0).map(|w| w.pid))?;
+    let mut windows: Vec<_> = on_screen()
+        .into_iter()
+        .filter(|w| is_app_layer(w.layer))
+        .collect();
+    let pid =
+        ax::focused_app_pid().or_else(|| windows.iter().find(|w| w.layer == 0).map(|w| w.pid))?;
     let app = ax::app(pid);
-    let focused = ax::element(&app, "AXFocusedWindow").or_else(|| ax::element(&app, "AXMainWindow"));
+    let focused =
+        ax::element(&app, "AXFocusedWindow").or_else(|| ax::element(&app, "AXMainWindow"));
     let id = focused.as_deref().and_then(ax::window_id);
     let at = id
         .and_then(|id| windows.iter().position(|w| w.id == id))
-        .or_else(|| windows.iter().position(|w| w.pid == pid && w.rect.width() > 40))?;
+        .or_else(|| {
+            windows
+                .iter()
+                .position(|w| w.pid == pid && w.rect.width() > 40)
+        })?;
     let mut win = windows.swap_remove(at);
     let focused = focused.filter(|_| id == Some(win.id));
     if let Some(title) = focused.as_deref().and_then(|el| ax::text(el, "AXTitle")) {
@@ -135,7 +162,9 @@ pub fn window_element(hwnd: isize) -> Option<Element> {
 
 fn element_of(win: &ScreenWindow) -> Option<Element> {
     let app = ax::app(win.pid);
-    ax::elements(&app, "AXWindows").into_iter().find(|w| ax::window_id(w) == Some(win.id))
+    ax::elements(&app, "AXWindows")
+        .into_iter()
+        .find(|w| ax::window_id(w) == Some(win.id))
 }
 
 pub fn window_info(hwnd: isize) -> Option<WindowInfo> {
@@ -146,9 +175,132 @@ pub fn window_pid(hwnd: isize) -> Option<i32> {
     find_window(hwnd).map(|w| w.pid)
 }
 
+const PROC_PIDPATHINFO_MAXSIZE: usize = 4096;
+
+unsafe extern "C" {
+    fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, buffersize: u32) -> i32;
+}
+
+/// Strict allowlist of macOS system UI HUD processes that legitimately appear over the
+/// observed app window (Screenshot/Record toolbar, Control Center, Menu Bar Extras,
+/// Notification Center, Spotlight).
+pub const SYSTEM_HUD_OWNERS: [&str; 5] = [
+    "screencaptureui",
+    "ControlCenter",
+    "SystemUIServer",
+    "NotificationCenter",
+    "Spotlight",
+];
+
+/// Returns `true` only for exact allowlisted macOS system UI HUD owner names.
+pub fn is_system_hud_owner(owner: &str) -> bool {
+    SYSTEM_HUD_OWNERS.contains(&owner)
+}
+
+/// Verifies a macOS system HUD owner using its SIP-protected executable path when available.
+///
+/// On non-English macOS locales, `kCGWindowOwnerName` is localized (e.g. `"控制中心"` for
+/// `ControlCenter`), so checking `exec_path` under `/System/Library/` (on the read-only Signed
+/// System Volume, excluding `/System/Volumes/Data/`) both works across all locales and prevents
+/// third-party apps from spoofing `kCGWindowOwnerName`.
+pub fn is_verified_system_hud_owner(owner: &str, exec_path: Option<&str>) -> bool {
+    if let Some(path) = exec_path.map(str::trim).filter(|p| !p.is_empty()) {
+        let p = std::path::Path::new(path);
+        let under_system_library = path.starts_with("/System/Library/")
+            && !p
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir));
+        return under_system_library
+            && p.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_system_hud_owner);
+    }
+    is_system_hud_owner(owner)
+}
+
+fn process_exec_path(pid: i32) -> Option<String> {
+    if pid <= 0 {
+        return None;
+    }
+    let mut buf = [0u8; PROC_PIDPATHINFO_MAXSIZE];
+    let len = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if len <= 0 {
+        return None;
+    }
+    let end = (len as usize).min(buf.len());
+    let raw = &buf[..end];
+    let raw = raw.split(|&b| b == 0).next().unwrap_or(raw);
+    std::str::from_utf8(raw)
+        .ok()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+/// Topmost on-screen window hit at a global macOS screen coordinate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowHit {
+    pub id: isize,
+    pub pid: i32,
+    pub layer: i32,
+    pub owner: String,
+    pub exec_path: Option<String>,
+}
+
+impl WindowHit {
+    /// Returns `true` when this window belongs to a verified allowlisted macOS system HUD
+    /// overlay on a non-desktop layer (`layer >= 0`).
+    pub fn is_system_hud(&self) -> bool {
+        self.layer >= 0 && is_verified_system_hud_owner(&self.owner, self.exec_path.as_deref())
+    }
+}
+
+const POPUP_MENU_LAYER: i32 = 101;
+
+fn select_window_hit(
+    windows: &[ScreenWindow],
+    own_pid: i32,
+    x: i32,
+    y: i32,
+    resolve_exec: impl Fn(i32) -> Option<String>,
+) -> Option<WindowHit> {
+    for w in windows {
+        if w.pid == own_pid
+            || w.layer < 0
+            || !(w.rect.left..w.rect.right).contains(&x)
+            || !(w.rect.top..w.rect.bottom).contains(&y)
+        {
+            continue;
+        }
+        let app_or_popup = is_app_layer(w.layer) || w.layer == POPUP_MENU_LAYER;
+        let hit = WindowHit {
+            id: w.id,
+            pid: w.pid,
+            layer: w.layer,
+            owner: w.owner.clone(),
+            exec_path: resolve_exec(w.pid),
+        };
+        if app_or_popup || hit.is_system_hud() {
+            return Some(hit);
+        }
+    }
+    None
+}
+
+/// Topmost app window, open popup menu, or verified macOS system HUD overlay at `(x, y)`,
+/// ignoring our own overlays and negative-layer desktop surfaces.
+pub fn window_hit_at(x: i32, y: i32) -> Option<WindowHit> {
+    let windows = on_screen();
+    select_window_hit(&windows, std::process::id() as i32, x, y, process_exec_path)
+}
+
+/// Returns `true` if `(x, y)` hits a verified allowlisted macOS system HUD overlay.
+pub fn is_system_hud_at(x: i32, y: i32) -> bool {
+    window_hit_at(x, y).is_some_and(|hit| hit.is_system_hud())
+}
+
 /// `(window, pid)` of the topmost app window or open menu at a point, ignoring our own overlays.
 pub fn window_at(x: i32, y: i32) -> Option<(isize, i32)> {
-    const POPUP_MENU_LAYER: i32 = 101;
     let own = std::process::id() as i32;
     on_screen()
         .into_iter()
@@ -191,8 +343,18 @@ pub(super) struct Backend {
 
 /// Order must match `Raw::read`.
 const ATTRIBUTES: [&str; 12] = [
-    "AXRole", "AXSubrole", "AXTitle", "AXDescription", "AXValue", "AXPosition", "AXSize",
-    "AXEnabled", "AXFocused", "AXIdentifier", "AXSelected", "AXExpanded",
+    "AXRole",
+    "AXSubrole",
+    "AXTitle",
+    "AXDescription",
+    "AXValue",
+    "AXPosition",
+    "AXSize",
+    "AXEnabled",
+    "AXFocused",
+    "AXIdentifier",
+    "AXSelected",
+    "AXExpanded",
 ];
 
 #[derive(Default)]
@@ -223,10 +385,14 @@ impl Raw {
             subrole: string(1),
             title: string(2),
             description: string(3),
-            rect: ax::as_point(&v[5]).zip(ax::as_size(&v[6])).map(|(p, s)| ax::rect(p, s)),
+            rect: ax::as_point(&v[5])
+                .zip(ax::as_size(&v[6]))
+                .map(|(p, s)| ax::rect(p, s)),
             enabled: boolean(7).unwrap_or(true),
             focused: boolean(8).unwrap_or(false),
-            identifier: Some(string(9)).filter(|s| !s.starts_with("_NS:")).unwrap_or_default(),
+            identifier: Some(string(9))
+                .filter(|s| !s.starts_with("_NS:"))
+                .unwrap_or_default(),
             selected: boolean(10),
             expanded: boolean(11),
             value: Some(v[4].clone()),
@@ -237,7 +403,10 @@ impl Raw {
         let v = self.value.as_ref()?;
         v.downcast_ref::<CFNumber>()
             .and_then(|n| n.as_f64())
-            .or_else(|| v.downcast_ref::<CFBoolean>().map(|b| b.as_bool() as u8 as f64))
+            .or_else(|| {
+                v.downcast_ref::<CFBoolean>()
+                    .map(|b| b.as_bool() as u8 as f64)
+            })
     }
 }
 
@@ -297,7 +466,11 @@ fn intersect(a: Rect, b: Rect) -> Rect {
 }
 
 fn clean_number(n: f64) -> String {
-    if n.fract() == 0.0 { format!("{n:.0}") } else { format!("{n:.2}") }
+    if n.fract() == 0.0 {
+        format!("{n:.0}")
+    } else {
+        format!("{n:.2}")
+    }
 }
 
 /// Label of a row, link or button that only its text children carry.
@@ -310,7 +483,9 @@ fn first_text(el: &AXUIElement, depth: usize) -> Option<String> {
             }
             _ => None,
         };
-        if let Some(found) = own.or_else(|| (depth > 0).then(|| first_text(&child, depth - 1)).flatten()) {
+        if let Some(found) =
+            own.or_else(|| (depth > 0).then(|| first_text(&child, depth - 1)).flatten())
+        {
             return Some(found);
         }
     }
@@ -320,8 +495,14 @@ fn first_text(el: &AXUIElement, depth: usize) -> Option<String> {
 fn describe(el: &AXUIElement, raw: &Raw, id: usize) -> (UiNode, bool) {
     let role = short_role(&raw.role, &raw.subrole);
     let secure = raw.subrole == "AXSecureTextField";
-    let text_value = (!secure).then(|| raw.value.as_deref().and_then(ax::as_text)).flatten();
-    let mut name = if raw.title.is_empty() { raw.description.clone() } else { raw.title.clone() };
+    let text_value = (!secure)
+        .then(|| raw.value.as_deref().and_then(ax::as_text))
+        .flatten();
+    let mut name = if raw.title.is_empty() {
+        raw.description.clone()
+    } else {
+        raw.title.clone()
+    };
     let mut value = text_value;
     if name.is_empty() {
         name = match role {
@@ -360,7 +541,11 @@ fn describe(el: &AXUIElement, raw: &Raw, id: usize) -> (UiNode, bool) {
         states.push("disabled");
     }
     if role == "chk" {
-        states.push(if raw.number().is_some_and(|n| n >= 1.0) { "checked" } else { "unchecked" });
+        states.push(if raw.number().is_some_and(|n| n >= 1.0) {
+            "checked"
+        } else {
+            "unchecked"
+        });
     }
     let is_on = matches!(role, "rad" | "tab") && raw.number().is_some_and(|n| n >= 1.0);
     if raw.selected == Some(true) || is_on {
@@ -404,8 +589,11 @@ fn has_press(el: &AXUIElement) -> bool {
     if unsafe { el.copy_action_names((&mut out).into()) } != AXError::Success {
         return false;
     }
-    let Some(names) = std::ptr::NonNull::new(out.cast_mut()) else { return false };
-    let names = unsafe { CFRetained::cast_unchecked::<CFArray<CFString>>(CFRetained::from_raw(names)) };
+    let Some(names) = std::ptr::NonNull::new(out.cast_mut()) else {
+        return false;
+    };
+    let names =
+        unsafe { CFRetained::cast_unchecked::<CFArray<CFString>>(CFRetained::from_raw(names)) };
     names.iter().any(|n| n.to_string() == "AXPress")
 }
 
@@ -428,7 +616,9 @@ impl Walk<'_> {
     }
 
     fn admit(&mut self, node: &UiNode) -> bool {
-        self.filter.as_mut().is_none_or(|f| f.admit(node, &self.nodes))
+        self.filter
+            .as_mut()
+            .is_none_or(|f| f.admit(node, &self.nodes))
     }
 
     fn visit(&mut self, el: Element, clip: Rect, in_web: bool, depth: usize) {
@@ -436,7 +626,9 @@ impl Walk<'_> {
             return;
         }
         self.visited += 1;
-        let Some(raw) = Raw::read(&el, self.attributes) else { return };
+        let Some(raw) = Raw::read(&el, self.attributes) else {
+            return;
+        };
         let mut clip = clip;
         if raw.role == "AXMenu" {
             clip = Rect::default(); // Open menus may extend past their window.
@@ -478,9 +670,14 @@ impl Walk<'_> {
     }
 
     fn visit_menu_bar(&mut self, app: &AXUIElement, open_only: bool) {
-        let Some(bar) = ax::element(app, "AXMenuBar") else { return };
+        let Some(bar) = ax::element(app, "AXMenuBar") else {
+            return;
+        };
         // The first entry is the system-wide Apple menu.
-        for item in ax::elements_capped(&bar, "AXChildren", 24).into_iter().skip(1) {
+        for item in ax::elements_capped(&bar, "AXChildren", 24)
+            .into_iter()
+            .skip(1)
+        {
             let open = ax::flag(&item, "AXSelected") == Some(true);
             if open_only == open {
                 if open {
@@ -497,8 +694,12 @@ impl Walk<'_> {
         if self.exhausted() {
             return;
         }
-        let Some(raw) = Raw::read(&item, self.attributes) else { return };
-        let Some(rect) = raw.rect.filter(|r| !r.is_empty()) else { return };
+        let Some(raw) = Raw::read(&item, self.attributes) else {
+            return;
+        };
+        let Some(rect) = raw.rect.filter(|r| !r.is_empty()) else {
+            return;
+        };
         let (node, _) = describe(&item, &raw, self.nodes.len() + 1);
         if !node.name.is_empty() && self.admit(&node) {
             self.elements.insert(node.id.clone(), (item, rect));
@@ -513,7 +714,11 @@ fn children(el: &AXUIElement, role: &str) -> Vec<Element> {
         "AXList" | "AXGrid" => ax::elements(el, "AXVisibleChildren"),
         _ => Vec::new(),
     };
-    if visible.is_empty() { ax::elements_capped(el, "AXChildren", 400) } else { visible }
+    if visible.is_empty() {
+        ax::elements_capped(el, "AXChildren", 400)
+    } else {
+        visible
+    }
 }
 
 impl Backend {
@@ -545,7 +750,12 @@ impl Backend {
     }
 
     /// `None` captures the foreground window. `observe_only` leaves the ID bindings untouched.
-    pub fn snapshot(&mut self, hwnd: Option<isize>, max_nodes: usize, observe_only: bool) -> Result<UiSnapshot> {
+    pub fn snapshot(
+        &mut self,
+        hwnd: Option<isize>,
+        max_nodes: usize,
+        observe_only: bool,
+    ) -> Result<UiSnapshot> {
         let start = Instant::now();
         if !ax::trusted() {
             bail!(ax::ACCESS_HELP);
@@ -575,7 +785,11 @@ impl Backend {
         }
 
         let mut scratch = HashMap::new();
-        let elements = if observe_only { &mut scratch } else { &mut self.elements };
+        let elements = if observe_only {
+            &mut scratch
+        } else {
+            &mut self.elements
+        };
         elements.clear();
         let mut walk = Walk {
             attributes: &self.attributes,
@@ -596,9 +810,10 @@ impl Backend {
         let nodes = walk.nodes;
 
         let tabs = match &element {
-            Some(el) if is_browser_process(&win.owner) => {
-                browser_tabs(el, win.id, &win.owner).into_iter().map(|(tab, _)| tab).collect()
-            }
+            Some(el) if is_browser_process(&win.owner) => browser_tabs(el, win.id, &win.owner)
+                .into_iter()
+                .map(|(tab, _)| tab)
+                .collect(),
             _ => Vec::new(),
         };
         Ok(done(win.info(true), tabs, nodes))
@@ -608,9 +823,12 @@ impl Backend {
         if !ax::trusted() {
             bail!(ax::ACCESS_HELP);
         }
-        let focused = ax::focused_app_pid().and_then(|pid| ax::element(&ax::app(pid), "AXFocusedUIElement"));
+        let focused =
+            ax::focused_app_pid().and_then(|pid| ax::element(&ax::app(pid), "AXFocusedUIElement"));
         let Some(el) = focused else { return Ok(None) };
-        let Some(raw) = Raw::read(&el, &self.attributes) else { return Ok(None) };
+        let Some(raw) = Raw::read(&el, &self.attributes) else {
+            return Ok(None);
+        };
         let (mut node, _) = describe(&el, &raw, 0);
         if node.rect.is_empty() {
             return Ok(None);
@@ -668,18 +886,30 @@ impl Backend {
         out
     }
 
-    pub fn query_controls(&mut self, hwnd: isize, roles: &[String], name_hint: Option<&str>, limit: usize) -> Result<Vec<UiNode>> {
+    pub fn query_controls(
+        &mut self,
+        hwnd: isize,
+        roles: &[String],
+        name_hint: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<UiNode>> {
         let roles: Vec<_> = roles.iter().filter_map(|r| query_role(r)).collect();
-        let hint = name_hint.map(|h| h.trim().to_lowercase()).filter(|h| !h.is_empty());
+        let hint = name_hint
+            .map(|h| h.trim().to_lowercase())
+            .filter(|h| !h.is_empty());
         let mut found = self.controls_of(hwnd)?;
         found.retain(|(node, _)| {
             (roles.is_empty() || roles.contains(&node.role.as_str()))
                 && hint.as_ref().is_none_or(|hint| {
                     node.has_focus
-                        || [Some(&node.name), Some(&node.automation_id), node.value.as_ref()]
-                            .into_iter()
-                            .flatten()
-                            .any(|text| text.to_lowercase().contains(hint))
+                        || [
+                            Some(&node.name),
+                            Some(&node.automation_id),
+                            node.value.as_ref(),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|text| text.to_lowercase().contains(hint))
                 })
         });
         Ok(self.bind("q", found, limit))
@@ -697,7 +927,10 @@ impl Backend {
     }
 
     pub fn expand_subtree(&mut self, id: &str, limit: usize) -> Result<Vec<UiNode>> {
-        let (el, _) = self.elements.get(id).ok_or_else(|| anyhow!("element '{id}' not in latest UI snapshot"))?;
+        let (el, _) = self
+            .elements
+            .get(id)
+            .ok_or_else(|| anyhow!("element '{id}' not in latest UI snapshot"))?;
         let role = ax::text(el, "AXRole").unwrap_or_default();
         let found = self.collect(children(el, &role), Rect::default());
         Ok(self.bind("s", found, limit))
@@ -711,7 +944,9 @@ impl Backend {
     }
 
     pub fn read_text_rows(&self, id: &str) -> Result<Vec<String>> {
-        let (root, _) = self.elements.get(id)
+        let (root, _) = self
+            .elements
+            .get(id)
             .ok_or_else(|| anyhow!("Text container is no longer available"))?;
         let deadline = Instant::now() + WALK_BUDGET;
         let mut rows = Vec::new();
@@ -723,25 +958,41 @@ impl Backend {
             if ax::text(&el, "AXRole").as_deref() == Some("AXStaticText") {
                 rows.extend(ax::text(&el, "AXValue").filter(|t| t.len() <= 96));
             } else {
-                stack.extend(ax::elements_capped(&el, "AXChildren", 640).into_iter().rev());
+                stack.extend(
+                    ax::elements_capped(&el, "AXChildren", 640)
+                        .into_iter()
+                        .rev(),
+                );
             }
         }
         Ok(rows)
     }
 
     pub fn list_browser_tabs(&self, hwnd: isize) -> Result<Vec<BrowserTab>> {
-        Ok(self.tabs_of(hwnd)?.into_iter().map(|(tab, _)| tab).collect())
+        Ok(self
+            .tabs_of(hwnd)?
+            .into_iter()
+            .map(|(tab, _)| tab)
+            .collect())
     }
 
     fn tabs_of(&self, hwnd: isize) -> Result<Vec<(BrowserTab, Element)>> {
         if !ax::trusted() {
             bail!(ax::ACCESS_HELP);
         }
-        let Some(win) = find_window(hwnd) else { return Ok(Vec::new()) };
-        Ok(element_of(&win).map(|el| browser_tabs(&el, hwnd, &win.owner)).unwrap_or_default())
+        let Some(win) = find_window(hwnd) else {
+            return Ok(Vec::new());
+        };
+        Ok(element_of(&win)
+            .map(|el| browser_tabs(&el, hwnd, &win.owner))
+            .unwrap_or_default())
     }
 
-    pub fn activate_browser_tab(&self, hwnd: isize, queries: &[String]) -> Result<Option<BrowserTab>> {
+    pub fn activate_browser_tab(
+        &self,
+        hwnd: isize,
+        queries: &[String],
+    ) -> Result<Option<BrowserTab>> {
         let mut best: Option<(usize, BrowserTab, Element)> = None;
         for (tab, el) in self.tabs_of(hwnd)? {
             let score = score_browser_tab_match(&tab.title, queries);
@@ -749,11 +1000,16 @@ impl Backend {
                 best = Some((score, tab, el));
             }
         }
-        let Some((_, tab, el)) = best else { return Ok(None) };
+        let Some((_, tab, el)) = best else {
+            return Ok(None);
+        };
         if tab.is_selected || pressed(&el) {
             return Ok(Some(tab));
         }
-        Err(anyhow!("Matched browser tab '{}' but could not activate it", tab.title))
+        Err(anyhow!(
+            "Matched browser tab '{}' but could not activate it",
+            tab.title
+        ))
     }
 
     pub fn invoke(&self, id: &str) -> Result<UiaActionResult> {
@@ -761,9 +1017,19 @@ impl Backend {
         Ok(match ax::perform(el, "AXPress") {
             AXError::Success => done(true, format!("Invoked {id} via AXPress"), center),
             // A press that opens a modal dialog does not return before the call times out.
-            AXError::CannotComplete => done(true, format!("Dispatched {id} via AXPress (dialog/async)"), center),
-            _ if ax::set_flag(el, "AXSelected", true) => done(true, format!("Selected {id}"), center),
-            _ => done(false, format!("Element {id} has no press action; use coordinate click"), center),
+            AXError::CannotComplete => done(
+                true,
+                format!("Dispatched {id} via AXPress (dialog/async)"),
+                center,
+            ),
+            _ if ax::set_flag(el, "AXSelected", true) => {
+                done(true, format!("Selected {id}"), center)
+            }
+            _ => done(
+                false,
+                format!("Element {id} has no press action; use coordinate click"),
+                center,
+            ),
         })
     }
 
@@ -776,7 +1042,11 @@ impl Backend {
         Ok(if set {
             done(true, format!("Set value on {id} via AXValue"), center)
         } else {
-            done(false, format!("Focused {id} (AXValue unavailable; use keyboard typing)"), center)
+            done(
+                false,
+                format!("Focused {id} (AXValue unavailable; use keyboard typing)"),
+                center,
+            )
         })
     }
 
@@ -821,7 +1091,11 @@ impl Backend {
     /// Accessibility has no page scroll. The caller falls back to the wheel.
     pub fn scroll(&self, id: &str, _direction: &str) -> Result<UiaActionResult> {
         let (_, center) = self.cached(id)?;
-        Ok(done(false, format!("Direct scroll unavailable on {id}"), center))
+        Ok(done(
+            false,
+            format!("Direct scroll unavailable on {id}"),
+            center,
+        ))
     }
 
     pub fn verify_target(
@@ -867,15 +1141,26 @@ impl Backend {
 }
 
 fn done(used_pattern: bool, message: String, center: (i32, i32)) -> UiaActionResult {
-    UiaActionResult { used_pattern, message, center: Some(center) }
+    UiaActionResult {
+        used_pattern,
+        message,
+        center: Some(center),
+    }
 }
 
 fn pressed(el: &AXUIElement) -> bool {
-    matches!(ax::perform(el, "AXPress"), AXError::Success | AXError::CannotComplete)
+    matches!(
+        ax::perform(el, "AXPress"),
+        AXError::Success | AXError::CannotComplete
+    )
 }
 
 /// Tab strip only: page content is skipped, so this stays fast on large pages.
-fn browser_tabs(window: &AXUIElement, hwnd: isize, process_name: &str) -> Vec<(BrowserTab, Element)> {
+fn browser_tabs(
+    window: &AXUIElement,
+    hwnd: isize,
+    process_name: &str,
+) -> Vec<(BrowserTab, Element)> {
     fn walk(el: &AXUIElement, depth: usize, visited: &mut usize, out: &mut Vec<Element>) {
         if depth > 10 || *visited > 220 || out.len() >= 48 {
             return;
@@ -887,7 +1172,13 @@ fn browser_tabs(window: &AXUIElement, hwnd: isize, process_name: &str) -> Vec<(B
                 out.push(child);
             } else if matches!(
                 role.as_str(),
-                "AXGroup" | "AXTabGroup" | "AXToolbar" | "AXSplitGroup" | "AXScrollArea" | "AXList" | "AXOutline"
+                "AXGroup"
+                    | "AXTabGroup"
+                    | "AXToolbar"
+                    | "AXSplitGroup"
+                    | "AXScrollArea"
+                    | "AXList"
+                    | "AXOutline"
             ) {
                 walk(&child, depth + 1, visited, out);
             }
@@ -904,10 +1195,19 @@ fn browser_tabs(window: &AXUIElement, hwnd: isize, process_name: &str) -> Vec<(B
             }
             let on = ax::get(&el, "AXValue").is_some_and(|v| {
                 v.downcast_ref::<CFNumber>().and_then(|n| n.as_i64()) == Some(1)
-                    || v.downcast_ref::<CFBoolean>().is_some_and(CFBoolean::as_bool)
+                    || v.downcast_ref::<CFBoolean>()
+                        .is_some_and(CFBoolean::as_bool)
             });
             let is_selected = on || ax::flag(&el, "AXSelected") == Some(true);
-            Some((BrowserTab { title, is_selected, hwnd, process_name: process_name.to_string() }, el))
+            Some((
+                BrowserTab {
+                    title,
+                    is_selected,
+                    hwnd,
+                    process_name: process_name.to_string(),
+                },
+                el,
+            ))
         })
         .collect()
 }
@@ -933,11 +1233,37 @@ mod tests {
 
     #[test]
     fn clipping_keeps_negative_coordinates_from_a_display_on_the_left() {
-        let window = Rect { left: -1440, top: -200, right: -40, bottom: 700 };
-        let scroll = Rect { left: -1300, top: 0, right: 100, bottom: 5000 };
+        let window = Rect {
+            left: -1440,
+            top: -200,
+            right: -40,
+            bottom: 700,
+        };
+        let scroll = Rect {
+            left: -1300,
+            top: 0,
+            right: 100,
+            bottom: 5000,
+        };
         let clip = intersect(window, scroll);
-        assert_eq!(clip, Rect { left: -1300, top: 0, right: -40, bottom: 700 });
-        assert!(!rect_intersects_viewport(&Rect { left: 200, top: 10, right: 260, bottom: 40 }, &clip));
+        assert_eq!(
+            clip,
+            Rect {
+                left: -1300,
+                top: 0,
+                right: -40,
+                bottom: 700
+            }
+        );
+        assert!(!rect_intersects_viewport(
+            &Rect {
+                left: 200,
+                top: 10,
+                right: 260,
+                bottom: 40
+            },
+            &clip
+        ));
     }
 
     #[test]
@@ -949,8 +1275,199 @@ mod tests {
     #[test]
     fn missing_permission_is_an_error_not_an_empty_screen() {
         if !ax::trusted() {
-            let err = Backend::new().unwrap().snapshot(None, 50, false).unwrap_err();
+            let err = Backend::new()
+                .unwrap()
+                .snapshot(None, 50, false)
+                .unwrap_err();
             assert!(err.to_string().contains("Accessibility"));
         }
+    }
+
+    #[test]
+    fn system_hud_allowlist_is_exact_and_locale_safe() {
+        for owner in [
+            "screencaptureui",
+            "ControlCenter",
+            "SystemUIServer",
+            "NotificationCenter",
+            "Spotlight",
+        ] {
+            assert!(
+                is_system_hud_owner(owner),
+                "expected allowlisted owner: {owner}"
+            );
+            assert!(
+                is_verified_system_hud_owner(owner, None),
+                "owner-only fallback: {owner}"
+            );
+        }
+        for rejected in [
+            "",
+            "Google Chrome",
+            "Slack",
+            "Terminal",
+            "Finder",
+            "Dock",
+            "WindowManager",
+            "Window Server",
+            "controlcenter",
+            "screencaptureui ",
+        ] {
+            assert!(!is_system_hud_owner(rejected), "must reject: {rejected}");
+            assert!(
+                !is_verified_system_hud_owner(rejected, None),
+                "must reject: {rejected}"
+            );
+        }
+
+        // Localized kCGWindowOwnerName (e.g. Simplified Chinese macOS) resolves via /System/ path.
+        assert!(is_verified_system_hud_owner(
+            "控制中心",
+            Some("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter"),
+        ));
+        assert!(is_verified_system_hud_owner(
+            "通知中心",
+            Some(
+                "/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter"
+            ),
+        ));
+        assert!(is_verified_system_hud_owner(
+            "聚焦",
+            Some("/System/Library/CoreServices/Spotlight.app/Contents/MacOS/Spotlight"),
+        ));
+
+        // Spoofed third-party binaries, APFS Data-volume paths, or simulator runtimes outside
+        // `/System/Library/` must be rejected even if `kCGWindowOwnerName` matches a system HUD.
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/Applications/Spotlight.app/Contents/MacOS/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/System/Volumes/Data/Applications/Evil.app/Contents/MacOS/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/System/Volumes/Data/private/tmp/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Spotlight",
+            Some("/Library/Developer/CoreSimulator/Volumes/iOS/Spotlight.app/Spotlight"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "screencaptureui",
+            Some("/System/Library/../Volumes/Data/private/tmp/screencaptureui"),
+        ));
+        assert!(!is_verified_system_hud_owner(
+            "Dock",
+            Some("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock"),
+        ));
+    }
+
+    #[test]
+    fn select_window_hit_handles_hud_layers_skips_dock_and_widgets_and_keeps_third_party_blocks() {
+        let mk = |id, pid, layer, owner: &str, rect| ScreenWindow {
+            id,
+            pid,
+            layer,
+            owner: owner.into(),
+            title: String::new(),
+            rect,
+        };
+        let full = Rect {
+            left: 0,
+            top: 0,
+            right: 1512,
+            bottom: 982,
+        };
+        let app_rect = Rect {
+            left: 186,
+            top: 77,
+            right: 1326,
+            bottom: 797,
+        };
+        let hud_rect = Rect {
+            left: 600,
+            top: 500,
+            right: 1000,
+            bottom: 560,
+        };
+        let menu_bar_cc = Rect {
+            left: 1313,
+            top: 0,
+            right: 1355,
+            bottom: 33,
+        };
+        let slack_rect = Rect {
+            left: 400,
+            top: 200,
+            right: 800,
+            bottom: 600,
+        };
+
+        let exec_of = |pid: i32| {
+            match pid {
+            629 => Some("/System/Library/CoreServices/ControlCenter.app/Contents/MacOS/ControlCenter".into()),
+            626 => Some("/System/Library/CoreServices/Dock.app/Contents/MacOS/Dock".into()),
+            728 => Some("/System/Library/CoreServices/NotificationCenter.app/Contents/MacOS/NotificationCenter".into()),
+            800 => Some("/System/Library/CoreServices/screencaptureui.app/Contents/MacOS/screencaptureui".into()),
+            900 => Some("/Applications/Slack.app/Contents/MacOS/Slack".into()),
+            901 => Some("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome".into()),
+            902 => Some("/Applications/Typeless.app/Contents/MacOS/Typeless".into()),
+            _ => None,
+        }
+        };
+
+        // 1. High-layer screencaptureui HUD over the observed app window is matched as SystemHud.
+        let stack = vec![
+            mk(1, 999, 1005, "BUA Dive", full),
+            mk(2, 800, 1003, "screencaptureui", hud_rect),
+            mk(3, 626, 20, "程序坞", full),
+            mk(4, 901, 0, "Google Chrome", app_rect),
+        ];
+        let hit = select_window_hit(&stack, 999, 910, 532, exec_of).unwrap();
+        assert_eq!(hit.id, 2);
+        assert!(hit.is_system_hud());
+
+        // 2. Outside the HUD, Dock (layer 20 full-screen) is skipped and Chrome underneath is hit.
+        let hit_app = select_window_hit(&stack, 999, 300, 300, exec_of).unwrap();
+        assert_eq!(hit_app.id, 4);
+        assert!(!hit_app.is_system_hud());
+
+        // 3. Localized ControlCenter at layer 25 is recognized as SystemHud.
+        let cc_stack = vec![
+            mk(10, 629, 25, "控制中心", menu_bar_cc),
+            mk(11, 626, 20, "程序坞", full),
+        ];
+        let hit_cc = select_window_hit(&cc_stack, 999, 1320, 16, exec_of).unwrap();
+        assert_eq!(hit_cc.id, 10);
+        assert!(hit_cc.is_system_hud());
+
+        // 4. Third-party overlapping app (Slack) is hit as NON-HUD, while 1x1 high-layer helper is skipped.
+        let third_party_stack = vec![
+            mk(20, 902, 1001, "Typeless", full),
+            mk(21, 900, 0, "Slack", slack_rect),
+            mk(22, 901, 0, "Google Chrome", app_rect),
+        ];
+        let hit_slack = select_window_hit(&third_party_stack, 999, 500, 400, exec_of).unwrap();
+        assert_eq!(hit_slack.id, 21);
+        assert!(!hit_slack.is_system_hud());
+
+        // 5. Negative-layer NotificationCenter desktop widget is excluded (not a foreground HUD).
+        let widget_stack = vec![mk(30, 728, -2147483601, "通知中心", full)];
+        assert!(select_window_hit(&widget_stack, 999, 100, 100, exec_of).is_none());
+    }
+
+    #[test]
+    fn process_exec_path_resolves_current_binary_and_rejects_invalid_pids() {
+        let current = process_exec_path(std::process::id() as i32)
+            .expect("proc_pidpath should resolve current test executable");
+        assert!(
+            current.starts_with('/'),
+            "expected absolute path, got {current}"
+        );
+        assert!(!is_verified_system_hud_owner("Spotlight", Some(&current)));
+        assert_eq!(process_exec_path(0), None);
+        assert_eq!(process_exec_path(-1), None);
     }
 }

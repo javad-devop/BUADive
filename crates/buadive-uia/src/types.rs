@@ -103,9 +103,15 @@ impl UiLayer {
 /// Result of re-verifying a UIA target right before clicking (DIVE3 §3.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetVerification {
-    Matched { center: (i32, i32) },
-    StaleTarget { reason: String },
-    ProtectedField { name: String },
+    Matched {
+        center: (i32, i32),
+    },
+    StaleTarget {
+        reason: String,
+    },
+    ProtectedField {
+        name: String,
+    },
     /// Element was not bound to a live COM handle (e.g. synthetic replay snapshot).
     NotCached,
 }
@@ -141,19 +147,31 @@ pub fn verify_live_target(
     }
     if !expected_role.is_empty() && !live_role.eq_ignore_ascii_case(expected_role) {
         return TargetVerification::StaleTarget {
-            reason: format!("target role changed from '{}' to '{}'", expected_role, live_role),
+            reason: format!(
+                "target role changed from '{}' to '{}'",
+                expected_role, live_role
+            ),
         };
     }
     let exp_n = expected_name.trim();
     let live_n = live_name.trim();
     if !exp_n.is_empty() && !live_n.eq_ignore_ascii_case(exp_n) {
         let low = live_n.to_ascii_lowercase();
-        let destructive = ["delete", "remove", "erase", "format", "send", "pay", "buy", "submit"]
-            .iter()
-            .any(|w| low.contains(w));
-        let suffix = if destructive { " (destructive label!)" } else { "" };
+        let destructive = [
+            "delete", "remove", "erase", "format", "send", "pay", "buy", "submit",
+        ]
+        .iter()
+        .any(|w| low.contains(w));
+        let suffix = if destructive {
+            " (destructive label!)"
+        } else {
+            ""
+        };
         return TargetVerification::StaleTarget {
-            reason: format!("target label changed from '{}' to '{}'{}", exp_n, live_n, suffix),
+            reason: format!(
+                "target label changed from '{}' to '{}'{}",
+                exp_n, live_n, suffix
+            ),
         };
     }
     if !expected_rect.is_empty() {
@@ -212,7 +230,16 @@ impl UiNode {
         !self.actions.is_empty()
             || matches!(
                 self.role.as_str(),
-                "btn" | "edit" | "link" | "chk" | "rad" | "tab" | "menu" | "item" | "combo" | "slider"
+                "btn"
+                    | "edit"
+                    | "link"
+                    | "chk"
+                    | "rad"
+                    | "tab"
+                    | "menu"
+                    | "item"
+                    | "combo"
+                    | "slider"
             )
     }
 
@@ -498,11 +525,20 @@ impl UiSnapshot {
     pub fn find_node(&self, id: Option<&str>, name: Option<&str>) -> Option<&UiNode> {
         if let Some(id) = id {
             let id_trim = id.trim();
-            if let Some(node) = self.nodes.iter().find(|n| n.id.eq_ignore_ascii_case(id_trim)) {
+            if let Some(node) = self
+                .nodes
+                .iter()
+                .find(|n| n.id.eq_ignore_ascii_case(id_trim))
+            {
                 // Models sometimes pair the right name with a neighbour's ID. Trust the name when
                 // it is exactly one other control's.
-                if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&node.name)) {
-                    let mut named = self.nodes.iter()
+                if let Some(name) = name
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&node.name))
+                {
+                    let mut named = self
+                        .nodes
+                        .iter()
                         .filter(|n| n.is_interactive() && n.name.eq_ignore_ascii_case(name));
                     if let (Some(only), None) = (named.next(), named.next()) {
                         return Some(only);
@@ -516,6 +552,19 @@ impl UiSnapshot {
             if q.is_empty() {
                 return None;
             }
+            // Browsers expose a title-bar Close before the document and a
+            // second Close inside an open dialog. A name-only request should
+            // dismiss the unique in-page control. An explicit ID still wins.
+            if q == "close" {
+                if let Some(doc) = self.nodes.iter().position(|n| n.role == "doc") {
+                    let mut page = self.nodes[doc + 1..]
+                        .iter()
+                        .filter(|n| n.role == "btn" && n.name.eq_ignore_ascii_case(&q));
+                    if let (Some(only), None) = (page.next(), page.next()) {
+                        return Some(only);
+                    }
+                }
+            }
             // Prefer exact match on interactive node, then starts-with, then contains
             if let Some(n) = self
                 .nodes
@@ -524,12 +573,27 @@ impl UiSnapshot {
             {
                 return Some(n);
             }
-            if let Some(n) = self
-                .nodes
-                .iter()
-                .find(|n| n.name.to_ascii_lowercase() == q || n.automation_id.to_ascii_lowercase() == q)
-            {
+            if let Some(n) = self.nodes.iter().find(|n| {
+                n.name.to_ascii_lowercase() == q || n.automation_id.to_ascii_lowercase() == q
+            }) {
                 return Some(n);
+            }
+            // Windows 11 File Explorer exposes filenames inside `edit "Name" val="TargetFolder"`
+            // cells rather than `node.name` — resolve exact filename matches cleanly!
+            if self
+                .window
+                .process_name
+                .eq_ignore_ascii_case("explorer.exe")
+            {
+                if let Some(n) = self.nodes.iter().find(|n| {
+                    n.role == "edit"
+                        && n.name.eq_ignore_ascii_case("Name")
+                        && n.value
+                            .as_deref()
+                            .is_some_and(|v| v.trim().to_ascii_lowercase() == q)
+                }) {
+                    return Some(n);
+                }
             }
             // A stale ID means the window changed, and "1" is part of many names. Guessing in
             // either case can click something in the wrong app.
@@ -574,11 +638,20 @@ mod tests {
     #[test]
     fn an_exact_unique_name_beats_a_mismatched_id() {
         let button = |id: &str, name: &str| UiNode {
-            id: id.into(), role: "btn".into(), name: name.into(),
-            actions: vec![UiAction::Invoke], is_enabled: true, ..Default::default()
+            id: id.into(),
+            role: "btn".into(),
+            name: name.into(),
+            actions: vec![UiAction::Invoke],
+            is_enabled: true,
+            ..Default::default()
         };
         let snap = UiSnapshot {
-            nodes: vec![button("e10", "7"), button("e12", "9"), button("e20", "Open"), button("e21", "Open")],
+            nodes: vec![
+                button("e10", "7"),
+                button("e12", "9"),
+                button("e20", "Open"),
+                button("e21", "Open"),
+            ],
             ..Default::default()
         };
         let found = |id, name| snap.find_node(Some(id), Some(name)).unwrap().id.as_str();
@@ -594,8 +667,12 @@ mod tests {
     fn a_stale_id_never_falls_back_to_a_loose_name_match() {
         let snap = UiSnapshot {
             nodes: vec![UiNode {
-                id: "e1".into(), role: "btn".into(), name: "Desktop - claude - 213x62".into(),
-                actions: vec![UiAction::Invoke], is_enabled: true, ..Default::default()
+                id: "e1".into(),
+                role: "btn".into(),
+                name: "Desktop - claude - 213x62".into(),
+                actions: vec![UiAction::Invoke],
+                is_enabled: true,
+                ..Default::default()
             }],
             ..Default::default()
         };
@@ -603,7 +680,10 @@ mod tests {
         assert!(snap.find_node(Some("e32"), Some("claude")).is_none());
         assert!(snap.find_node(None, Some("1")).is_none());
         assert!(snap.find_node(None, Some("claude")).is_some());
-        assert!(snap.find_node(Some("e32"), Some("desktop - claude - 213x62")).is_some());
+        assert!(
+            snap.find_node(Some("e32"), Some("desktop - claude - 213x62"))
+                .is_some()
+        );
     }
 
     #[test]
@@ -613,7 +693,12 @@ mod tests {
                 hwnd: 1,
                 title: "Calculator".into(),
                 process_name: "CalculatorApp.exe".into(),
-                rect: Rect { left: 0, top: 0, right: 320, bottom: 500 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 320,
+                    bottom: 500,
+                },
                 ..Default::default()
             },
             open_windows: vec![],
@@ -624,7 +709,12 @@ mod tests {
                     role: "btn".into(),
                     name: "Seven".into(),
                     automation_id: "num7Button".into(),
-                    rect: Rect { left: 10, top: 200, right: 80, bottom: 250 },
+                    rect: Rect {
+                        left: 10,
+                        top: 200,
+                        right: 80,
+                        bottom: 250,
+                    },
                     actions: vec![UiAction::Invoke],
                     is_enabled: true,
                     runtime_id: vec![1],
@@ -636,7 +726,12 @@ mod tests {
                     name: "Display is 0".into(),
                     automation_id: "CalculatorResults".into(),
                     value: Some("0".into()),
-                    rect: Rect { left: 10, top: 60, right: 300, bottom: 120 },
+                    rect: Rect {
+                        left: 10,
+                        top: 60,
+                        right: 300,
+                        bottom: 120,
+                    },
                     is_enabled: true,
                     runtime_id: vec![2],
                     ..Default::default()
@@ -665,7 +760,12 @@ mod tests {
                 hwnd: 10,
                 title: "Main: (39) lofi music - YouTube".into(),
                 process_name: "Dia.exe".into(),
-                rect: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 1920,
+                    bottom: 1080,
+                },
                 is_foreground: true,
                 ..Default::default()
             },
@@ -712,9 +812,24 @@ mod tests {
             assert!(!crate::is_browser_process("msedgewebview2.exe"));
         }
 
-        let r1 = Rect { left: 100, top: 100, right: 200, bottom: 160 };
-        let r2 = Rect { left: 150, top: 120, right: 260, bottom: 200 };
-        let r3 = Rect { left: 300, top: 300, right: 350, bottom: 350 };
+        let r1 = Rect {
+            left: 100,
+            top: 100,
+            right: 200,
+            bottom: 160,
+        };
+        let r2 = Rect {
+            left: 150,
+            top: 120,
+            right: 260,
+            bottom: 200,
+        };
+        let r3 = Rect {
+            left: 300,
+            top: 300,
+            right: 350,
+            bottom: 350,
+        };
         assert_eq!(r1.area(), 6000);
         assert!(r1.contains_point(150, 130));
         assert!(!r1.contains_point(99, 130));
@@ -724,25 +839,47 @@ mod tests {
 
     #[test]
     fn verify_live_target_catches_reordered_morphed_and_protected_controls() {
-        let r = Rect { left: 100, top: 100, right: 180, bottom: 140 };
+        let r = Rect {
+            left: 100,
+            top: 100,
+            right: 180,
+            bottom: 140,
+        };
         assert_eq!(
             verify_live_target("btn", "Save", r, "btn", "Save", r, true, false, false),
             TargetVerification::Matched { center: (140, 120) }
         );
         // Moving/reordering list shifts target far away -> stale_target
-        let shifted = Rect { left: 100, top: 240, right: 180, bottom: 280 };
+        let shifted = Rect {
+            left: 100,
+            top: 240,
+            right: 180,
+            bottom: 280,
+        };
         assert!(matches!(
             verify_live_target("btn", "Save", r, "btn", "Save", shifted, true, false, false),
             TargetVerification::StaleTarget { .. }
         ));
         // Button morphed into Delete -> stale_target with destructive note
-        match verify_live_target("btn", "Archive", r, "btn", "Delete forever", r, true, false, false) {
+        match verify_live_target(
+            "btn",
+            "Archive",
+            r,
+            "btn",
+            "Delete forever",
+            r,
+            true,
+            false,
+            false,
+        ) {
             TargetVerification::StaleTarget { reason } => assert!(reason.contains("destructive")),
             other => panic!("expected StaleTarget, got {:?}", other),
         }
         // Password field -> ProtectedField
         assert!(matches!(
-            verify_live_target("edit", "Password", r, "edit", "Password", r, true, false, true),
+            verify_live_target(
+                "edit", "Password", r, "edit", "Password", r, true, false, true
+            ),
             TargetVerification::ProtectedField { .. }
         ));
     }
@@ -754,7 +891,12 @@ mod tests {
                 hwnd: 7,
                 title: "Account Settings".into(),
                 process_name: "chrome.exe".into(),
-                rect: Rect { left: 0, top: 0, right: 1280, bottom: 800 },
+                rect: Rect {
+                    left: 0,
+                    top: 0,
+                    right: 1280,
+                    bottom: 800,
+                },
                 ..Default::default()
             },
             nodes: vec![
@@ -762,7 +904,12 @@ mod tests {
                     id: "e1".into(),
                     role: "btn".into(),
                     name: "Save".into(),
-                    rect: Rect { left: 10, top: 10, right: 90, bottom: 40 },
+                    rect: Rect {
+                        left: 10,
+                        top: 10,
+                        right: 90,
+                        bottom: 40,
+                    },
                     actions: vec![UiAction::Invoke],
                     is_enabled: true,
                     ..Default::default()
@@ -772,7 +919,12 @@ mod tests {
                     role: "edit".into(),
                     name: "Password".into(),
                     value: Some("super-secret-123".into()),
-                    rect: Rect { left: 10, top: 50, right: 200, bottom: 80 },
+                    rect: Rect {
+                        left: 10,
+                        top: 50,
+                        right: 200,
+                        bottom: 80,
+                    },
                     actions: vec![UiAction::Value],
                     is_enabled: true,
                     is_protected: true,
@@ -784,7 +936,12 @@ mod tests {
                     name: String::new(),
                     help: Some("Export CSV".into()),
                     ancestor: Some("Toolbar".into()),
-                    rect: Rect { left: 220, top: 10, right: 250, bottom: 40 },
+                    rect: Rect {
+                        left: 220,
+                        top: 10,
+                        right: 250,
+                        bottom: 40,
+                    },
                     actions: vec![UiAction::Invoke],
                     is_enabled: true,
                     ..Default::default()
@@ -795,7 +952,12 @@ mod tests {
                     name: "Confirm Save".into(),
                     layer: Some(UiLayer::Dialog),
                     dialog_title: Some("Confirm changes".into()),
-                    rect: Rect { left: 400, top: 300, right: 520, bottom: 340 },
+                    rect: Rect {
+                        left: 400,
+                        top: 300,
+                        right: 520,
+                        bottom: 340,
+                    },
                     actions: vec![UiAction::Invoke],
                     is_enabled: true,
                     ..Default::default()
@@ -807,13 +969,23 @@ mod tests {
         };
 
         let prompt = snap.to_compact_prompt(20);
-        let dlg_pos = prompt.find("[dialog] e4").expect("dialog control must appear");
-        let base_pos = prompt.find("e1 btn \"Save\"").expect("base control must appear");
-        assert!(dlg_pos < base_pos, "dialog layer must be listed before base controls:\n{prompt}");
+        let dlg_pos = prompt
+            .find("[dialog] e4")
+            .expect("dialog control must appear");
+        let base_pos = prompt
+            .find("e1 btn \"Save\"")
+            .expect("base control must appear");
+        assert!(
+            dlg_pos < base_pos,
+            "dialog layer must be listed before base controls:\n{prompt}"
+        );
         assert!(prompt.contains("help=\"Export CSV\""), "{prompt}");
         assert!(prompt.contains("in=\"Toolbar\""), "{prompt}");
         assert!(prompt.contains("val=\"[PROTECTED]\""), "{prompt}");
-        assert!(!prompt.contains("super-secret-123"), "secret leaked in prompt:\n{prompt}");
+        assert!(
+            !prompt.contains("super-secret-123"),
+            "secret leaked in prompt:\n{prompt}"
+        );
 
         let excluded = UiSnapshot {
             is_excluded_window: true,
@@ -822,5 +994,89 @@ mod tests {
         let blocked = excluded.to_compact_prompt(20);
         assert!(blocked.contains("EXCLUDED PRIVACY APP"));
         assert!(!blocked.contains("Confirm Save"));
+    }
+
+    #[test]
+    fn named_close_prefers_page_dialog_and_preserves_explicit_window_id() {
+        let mut snap = UiSnapshot::default();
+        let close = |id: &str| UiNode {
+            id: id.into(),
+            name: "Close".into(),
+            role: "btn".into(),
+            is_enabled: true,
+            ..Default::default()
+        };
+        snap.nodes = vec![
+            close("e1"),
+            UiNode {
+                role: "doc".into(),
+                ..Default::default()
+            },
+            close("e3"),
+        ];
+        assert_eq!(snap.find_node(None, Some("Close")).unwrap().id, "e3");
+        assert_eq!(snap.find_node(Some("e1"), Some("Close")).unwrap().id, "e1");
+    }
+
+    #[test]
+    fn find_node_resolves_explorer_name_cell_values_without_touching_browser_edits() {
+        let explorer = UiSnapshot {
+            window: WindowInfo {
+                hwnd: 10,
+                title: "buadive-drag-demo - File Explorer".into(),
+                process_name: "explorer.exe".into(),
+                ..Default::default()
+            },
+            nodes: vec![
+                UiNode {
+                    id: "e41".into(),
+                    role: "edit".into(),
+                    name: "Name".into(),
+                    value: Some("TargetFolder".into()),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+                UiNode {
+                    id: "e46".into(),
+                    role: "edit".into(),
+                    name: "Name".into(),
+                    value: Some("alpha.txt".into()),
+                    is_enabled: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            explorer
+                .find_node(None, Some("TargetFolder"))
+                .map(|n| n.id.as_str()),
+            Some("e41")
+        );
+        assert_eq!(
+            explorer
+                .find_node(None, Some("alpha.txt"))
+                .map(|n| n.id.as_str()),
+            Some("e46")
+        );
+
+        let browser = UiSnapshot {
+            window: WindowInfo {
+                hwnd: 20,
+                title: "Search - Dia".into(),
+                process_name: "Dia.exe".into(),
+                ..Default::default()
+            },
+            nodes: vec![UiNode {
+                id: "e5".into(),
+                role: "edit".into(),
+                name: "Search".into(),
+                value: Some("TargetFolder".into()),
+                is_enabled: true,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        assert!(browser.find_node(None, Some("TargetFolder")).is_none());
     }
 }

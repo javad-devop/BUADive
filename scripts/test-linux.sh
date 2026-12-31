@@ -3,7 +3,7 @@
 set -euo pipefail
 : "${DISPLAY:?Run with dbus-run-session -- xvfb-run -a bash scripts/test-linux.sh}"
 : "${DBUS_SESSION_BUS_ADDRESS:?Need private D-Bus session}"
-unset WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK I3SOCK
+unset WAYLAND_DISPLAY HYPRLAND_INSTANCE_SIGNATURE NIRI_SOCKET SWAYSOCK I3SOCK
 export XDG_SESSION_TYPE=x11 GDK_BACKEND=x11
 temp=$(mktemp -d)
 export XDG_CONFIG_HOME="$temp/config" XDG_DATA_HOME="$temp/data" XDG_RUNTIME_DIR="$temp"

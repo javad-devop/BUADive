@@ -7,8 +7,8 @@
 //! timings; live microphone WAV replay on hardware is graded separately per `docs/dive4-validation.md`.
 use anyhow::{Context, Result};
 use buadive_agent::{
-    controller::{decide_with_context, ControllerDecision},
-    fixture::{Dive4Fixture, FixtureScene, FIXTURE_HWND},
+    controller::{ControllerDecision, decide_with_context},
+    fixture::{Dive4Fixture, FIXTURE_HWND, FixtureScene},
     gate::{ActionKey, DispatchCheck, ExecutionGate, GateVerdict},
     task_record::VerifiedScrollTarget,
 };

@@ -98,7 +98,12 @@ impl AudioRingBuffer {
 
     /// Returns true only when recent frames contain sustained voiced speech (preventing brief
     /// ambient bangs, keyboard clacks, or transient background noises from triggering interruption).
-    pub fn has_sustained_speech(&self, lookback_frames: usize, min_voiced: usize, min_rms: f32) -> bool {
+    pub fn has_sustained_speech(
+        &self,
+        lookback_frames: usize,
+        min_voiced: usize,
+        min_rms: f32,
+    ) -> bool {
         let voiced_count = self
             .frames
             .iter()

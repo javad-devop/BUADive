@@ -25,6 +25,7 @@ impl Layout {
     }
 
     pub fn home(self, s: &CompanionState, k: &Kit, motion: bool, composer: El) -> El {
+        let lang = s.lang();
         let mut pane = col()
             .key("home")
             .grow(1.)
@@ -41,20 +42,29 @@ impl Layout {
             pane = pane.pb(36.);
         } else {
             pane = pane.child(
-                text(if s.voice_ui.listening { "Listening…" } else { "What can I do for you?" })
-                    .key("home-heading")
-                    .font(inter_style(if small { 23. } else { 31. }, 560.))
-                    .color(text_primary())
-                    .truncate(),
+                text(tr(
+                    lang,
+                    if s.voice_ui.listening {
+                        "Listening…"
+                    } else {
+                        "What can I do for you?"
+                    },
+                ))
+                .key("home-heading")
+                .font(ui_style(lang, if small { 23. } else { 31. }, 560.))
+                .color(text_primary())
+                .truncate(),
             );
             if self.height > 275. {
                 let shortcut = &s.cfg_snapshot.hotkeys.toggle_notch;
                 let tip = if s.voice_ui.listening {
-                    "Speak naturally or type below".to_owned()
+                    tr(lang, "Speak naturally or type below").to_owned()
+                } else if s.voice_ui.monitoring && s.cfg_snapshot.voice.wake_on_hey_dive {
+                    i18n::home_wake_tip(lang, shortcut)
                 } else if small {
-                    format!("{shortcut} to speak")
+                    i18n::home_small_tip(lang, shortcut)
                 } else {
-                    format!("Type a task or press {} to speak", shortcut.replace('+', " + "))
+                    i18n::home_default_tip(lang, &shortcut.replace('+', " + "))
                 };
                 let mut hint = row().key("home-hint").h(19.).gap(7.).items_center();
                 if s.voice_ui.listening {
@@ -85,12 +95,19 @@ impl Layout {
                     }
                     hint = hint.child(meter);
                 }
-                pane = pane.child(hint.child(text(tip).font(inter_style(14., 430.).lh(19.)).color(text_muted()).truncate()));
+                pane = pane.child(
+                    hint.child(
+                        text(tip)
+                            .font(ui_style(lang, 14., 430.).lh(19.))
+                            .color(text_muted())
+                            .truncate(),
+                    ),
+                );
             }
         }
         let mut pane = pane.child(composer.max_w(736.));
         if self.compact && self.height > 420. {
-            pane = pane.child(ultra_shortcut(s, k, "home-ultra-fast").w(164.));
+            pane = pane.child(super::shell::ultra_shortcut(s, k, "home-ultra-fast").w(164.));
         }
         pane
     }
@@ -110,7 +127,9 @@ pub fn level(voice: &VoiceUiState) -> f32 {
 }
 
 pub fn navigation(s: &CompanionState) -> El {
-    let item = |key: &'static str, label: &'static str, active: bool| {
+    let lang = s.lang();
+    let item = |key: &'static str, en_label: &'static str, active: bool| {
+        let label = tr(lang, en_label);
         row()
             .key(key)
             .role("button")
@@ -126,11 +145,11 @@ pub fn navigation(s: &CompanionState) -> El {
             })
             .hover(bg_elevated())
             .press_scale(0.96)
-            .child(text(label).font(inter_style(12., 550.)).color(if active {
-                text_primary()
-            } else {
-                text_muted()
-            }))
+            .child(
+                text(label)
+                    .font(ui_style(lang, 12., 550.))
+                    .color(if active { text_primary() } else { text_muted() }),
+            )
     };
     row()
         .key("compact-navigation")
@@ -169,13 +188,13 @@ pub fn navigation(s: &CompanionState) -> El {
                 .on_press(|s: &mut CompanionState| s.menu_open = !s.menu_open),
         )
         .child(
-            text(s.cfg_snapshot.model_effort_label())
+            text(i18n::model_effort_label(lang, &s.cfg_snapshot))
                 .pl(6.)
                 .grow(1.)
                 .min_w(0.)
                 .shrink()
                 .truncate()
-                .font(inter_style(11., 450.))
+                .font(ui_style(lang, 11., 450.))
                 .color(text_dim()),
         )
 }

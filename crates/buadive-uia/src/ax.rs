@@ -28,7 +28,8 @@ pub fn trusted() -> bool {
 /// Shows the system permission prompt when access is missing.
 pub fn request_access() -> bool {
     let key = CFString::from_static_str("AXTrustedCheckOptionPrompt");
-    let options = CFDictionary::<CFString, CFBoolean>::from_slices(&[&key], &[CFBoolean::new(true)]);
+    let options =
+        CFDictionary::<CFString, CFBoolean>::from_slices(&[&key], &[CFBoolean::new(true)]);
     unsafe { AXIsProcessTrustedWithOptions(Some(options.as_opaque())) }
 }
 
@@ -48,7 +49,8 @@ pub fn focused_app_pid() -> Option<i32> {
 
 pub fn get(el: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
     let mut out: *const CFType = std::ptr::null();
-    let err = unsafe { el.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut out)) };
+    let err =
+        unsafe { el.copy_attribute_value(&CFString::from_str(name), NonNull::from(&mut out)) };
     if err != AXError::Success {
         return None;
     }
@@ -60,7 +62,11 @@ pub fn get(el: &AXUIElement, name: &str) -> Option<CFRetained<CFType>> {
 pub fn get_many(el: &AXUIElement, names: &CFArray) -> Vec<CFRetained<CFType>> {
     let mut out: *const CFArray = std::ptr::null();
     let err = unsafe {
-        el.copy_multiple_attribute_values(names, AXCopyMultipleAttributeOptions(0), NonNull::from(&mut out))
+        el.copy_multiple_attribute_values(
+            names,
+            AXCopyMultipleAttributeOptions(0),
+            NonNull::from(&mut out),
+        )
     };
     if err != AXError::Success {
         return Vec::new();
@@ -94,13 +100,23 @@ pub fn elements(el: &AXUIElement, name: &str) -> Vec<Element> {
 pub fn elements_capped(el: &AXUIElement, name: &str, max: usize) -> Vec<Element> {
     let mut out: *const CFArray = std::ptr::null();
     let err = unsafe {
-        el.copy_attribute_values(&CFString::from_str(name), 0, max as isize, NonNull::from(&mut out))
+        el.copy_attribute_values(
+            &CFString::from_str(name),
+            0,
+            max as isize,
+            NonNull::from(&mut out),
+        )
     };
     if err != AXError::Success {
         return Vec::new();
     }
     NonNull::new(out.cast_mut())
-        .map(|p| array_items(unsafe { CFRetained::from_raw(p) }).into_iter().filter_map(as_element).collect())
+        .map(|p| {
+            array_items(unsafe { CFRetained::from_raw(p) })
+                .into_iter()
+                .filter_map(as_element)
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -115,7 +131,9 @@ pub fn text(el: &AXUIElement, name: &str) -> Option<String> {
 }
 
 pub fn flag(el: &AXUIElement, name: &str) -> Option<bool> {
-    get(el, name)?.downcast_ref::<CFBoolean>().map(CFBoolean::as_bool)
+    get(el, name)?
+        .downcast_ref::<CFBoolean>()
+        .map(CFBoolean::as_bool)
 }
 
 pub fn set(el: &AXUIElement, name: &str, value: &CFType) -> bool {
@@ -137,7 +155,10 @@ pub fn as_point(value: &CFType) -> Option<CGPoint> {
 }
 
 pub fn as_size(value: &CFType) -> Option<CGSize> {
-    let mut s = CGSize { width: 0.0, height: 0.0 };
+    let mut s = CGSize {
+        width: 0.0,
+        height: 0.0,
+    };
     let value = value.downcast_ref::<AXValue>()?;
     unsafe { value.value(AXValueType::CGSize, NonNull::from(&mut s).cast()) }.then_some(s)
 }

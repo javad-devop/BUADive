@@ -1,9 +1,11 @@
-use anyhow::{anyhow, Result};
-use crate::panel::{monitor_at, pump_messages, Panel};
+mod ink;
+use crate::panel::{Panel, monitor_at, pump_messages};
+use crate::typography::{draw_text as draw_text_premul, inter, measure_text};
+use anyhow::{Result, anyhow};
 use fontdue::Font;
-use crate::typography::{inter, measure_text, draw_text as draw_text_premul};
+pub use ink::Ink;
 use serde::{Deserialize, Serialize};
-use std::sync::{mpsc, OnceLock};
+use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 use tiny_skia::{
     Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
@@ -70,6 +72,7 @@ enum AnnotateCmd {
         items: Vec<AnnotationItem>,
         duration_ms: u64,
         append: bool,
+        ink: Vec<Ink>,
     },
     Clear,
 }
@@ -103,17 +106,41 @@ pub fn show_screen_annotations(
     duration_ms: u64,
     append: bool,
 ) -> Result<usize> {
+    show_with_pointer(items, duration_ms, append, None, 0)
+}
+
+/// Preview the stroke independently of native input. Numbered controls and
+/// large multi-mark overlays appear immediately so they remain usable.
+pub fn show_with_pointer(
+    items: Vec<AnnotationItem>,
+    duration_ms: u64,
+    append: bool,
+    cursor: Option<&crate::CursorAnimator>,
+    glide_ms: u64,
+) -> Result<usize> {
     if items.is_empty() {
-        return Err(anyhow!("annotate_screen requires at least one annotation item"));
+        return Err(anyhow!(
+            "annotate_screen requires at least one annotation item"
+        ));
     }
     let count = items.len();
-    overlay_tx()?
-        .send(AnnotateCmd::Show {
-            items,
-            duration_ms,
-            append,
-        })
-        .map_err(|_| anyhow!("screen annotation overlay channel closed"))?;
+    let tx = overlay_tx()?;
+    let ink = cursor.map_or_else(Vec::new, |c| {
+        let strokes = Ink::sequence(&items, Instant::now(), glide_ms);
+        if strokes.is_empty() {
+            c.hide();
+        } else {
+            c.trace(strokes.clone());
+        }
+        strokes
+    });
+    tx.send(AnnotateCmd::Show {
+        ink,
+        items,
+        duration_ms,
+        append,
+    })
+    .map_err(|_| anyhow!("screen annotation overlay channel closed"))?;
     Ok(count)
 }
 
@@ -125,112 +152,228 @@ pub fn clear_screen_annotations() -> Result<()> {
     Ok(())
 }
 
-fn run_annotate_loop(rx: mpsc::Receiver<AnnotateCmd>) -> Result<()> {
-    let font = inter(true);
-    let panel = Panel::new("BUADiveScreenAnnotateClass", "BUADive Screen Annotations")?;
-    let mut active_items: Vec<AnnotationItem> = Vec::new();
-    let mut expires_at: Option<Instant> = None;
-    let mut visible = false;
+/// Reveal the current stroke while retaining completed marks, including earlier appends.
+pub fn annotation_frame(
+    items: &[AnnotationItem],
+    strokes: &[Ink],
+    now: Instant,
+) -> Option<(i32, i32, Pixmap)> {
+    if let Some(i) = strokes.iter().position(|s| now < s.end()) {
+        let ink = &strokes[i];
+        let index = items.len().checked_sub(strokes.len())? + i;
+        let (previous, rest) = items.split_at(index);
+        let last = rest.first()?;
+        if ink.progress(now) <= 0. {
+            return render_annotations(previous, inter(true));
+        }
+        let mut visible = previous.to_vec();
+        visible.push(ink.partial(last, now));
+        return render_annotations(&visible, inter(true));
+    }
+    render_annotations(items, inter(true))
+}
 
+fn run_annotate_loop(rx: mpsc::Receiver<AnnotateCmd>) -> Result<()> {
+    let panel = Panel::new("BUADiveScreenAnnotateClass", "BUADive Screen Annotations")?;
+    let mut items = Vec::new();
+    let mut expires: Option<Instant> = None;
+    let mut ink = Vec::new();
+    let mut visible = false;
+    let mut cached = None;
     loop {
         pump_messages();
-        let wait = if visible {
-            Duration::from_millis(45)
-        } else {
-            Duration::from_millis(120)
-        };
-
-        let mut dirty = false;
-        match rx.recv_timeout(wait) {
+        let fading = expires.is_some_and(|end| {
+            end.saturating_duration_since(Instant::now()) <= Duration::from_millis(175)
+        });
+        let wait = if !ink.is_empty() || fading { 14 } else { 100 };
+        let mut dirty = !ink.is_empty();
+        match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(AnnotateCmd::Show {
-                items,
+                items: added,
                 duration_ms,
                 append,
+                ink: trace,
             }) => {
-                if append {
-                    active_items.extend(items);
-                } else {
-                    active_items = items;
+                if !append {
+                    items.clear();
                 }
-                expires_at = if duration_ms == 0 {
-                    None
-                } else {
-                    Some(Instant::now() + Duration::from_millis(duration_ms.clamp(500, 120_000)))
-                };
+                items.extend(added);
+                // Avoid repeatedly uploading a full virtual desktop to a layered window.
+                ink = trace;
+                if !ink.is_empty()
+                    && compute_bounds(&items).is_some_and(|(_, _, w, h)| w * h > 1_200_000)
+                {
+                    ink.clear();
+                }
+                let end = ink.last().map_or_else(Instant::now, Ink::end);
+                expires = (duration_ms != 0)
+                    .then(|| end + Duration::from_millis(duration_ms.clamp(500, 120_000)));
                 dirty = true;
             }
-            Ok(AnnotateCmd::Clear) => {
-                active_items.clear();
-                expires_at = None;
-                if visible {
-                    panel.set_visible(false);
-                    visible = false;
-                }
-            }
+            Ok(AnnotateCmd::Clear) => expires = Some(Instant::now()),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
-
-        if visible {
-            if let Some(exp) = expires_at {
-                if Instant::now() >= exp {
-                    active_items.clear();
-                    expires_at = None;
-                    panel.set_visible(false);
-                    visible = false;
-                    dirty = false;
-                }
+        let now = Instant::now();
+        let alpha = expires.map_or(1., |end| {
+            (end.saturating_duration_since(now).as_secs_f32() / 0.16).min(1.)
+        });
+        if alpha <= 0. {
+            items.clear();
+            expires = None;
+            ink.clear();
+            cached = None;
+        } else if dirty {
+            cached = annotation_frame(&items, &ink, now);
+            if ink.last().is_some_and(|stroke| now >= stroke.end()) {
+                ink.clear();
             }
         }
-
-        if dirty && !active_items.is_empty() {
-            if let Some((ox, oy, pixmap)) = render_annotations(&active_items, font) {
-                panel.present(ox, oy, &pixmap, 1.0);
-                panel.raise();
-                if !visible {
-                    panel.set_visible(true);
-                    visible = true;
-                }
+        if let Some((x, y, frame)) = cached.as_ref() {
+            if dirty || alpha < 1. {
+                panel.present(*x, *y, frame, alpha);
             }
+            if !visible {
+                panel.raise();
+                panel.set_visible(true);
+                visible = true;
+            }
+        } else if visible {
+            panel.set_visible(false);
+            visible = false;
         }
     }
     Ok(())
 }
 
+const CALLOUT_PADDING: i32 = 12;
+
 // Lay out callouts once in screen coordinates, before allocating the transparent surface.
 struct Callout {
-    x: i32, y: i32, width: i32, text: String, color: (u8, u8, u8),
+    x: i32,
+    y: i32,
+    width: i32,
+    text: String,
 }
 
 fn callout(item: &AnnotationItem, font: Option<&Font>) -> Option<Callout> {
-    let (x, top, bottom, label, color, standalone) = match item {
-        AnnotationItem::Box { x, y, height, label, color, .. } =>
-            (*x, *y, y + height, label.as_ref()?, color, false),
-        AnnotationItem::Circle { cx, cy, rx, ry, label, color } => {
+    let (x, top, bottom, label, standalone) = match item {
+        AnnotationItem::Box {
+            x,
+            y,
+            height,
+            label,
+            ..
+        } => (*x, *y, y + height, label.as_ref()?, false),
+        AnnotationItem::Circle {
+            cx,
+            cy,
+            rx,
+            ry,
+            label,
+            ..
+        } => {
             let r = ry.unwrap_or(*rx).abs();
-            (cx - rx.abs(), cy - r, cy + r, label.as_ref()?, color, false)
+            (cx - rx.abs(), cy - r, cy + r, label.as_ref()?, false)
         }
-        AnnotationItem::Arrow { from_x, from_y, label, color, .. } =>
-            (*from_x, *from_y, *from_y, label.as_ref()?, color, false),
-        AnnotationItem::Label { x, y, text, color } => (*x, *y, *y, text, color, true),
+        AnnotationItem::Arrow {
+            from_x,
+            from_y,
+            label,
+            ..
+        } => (*from_x, *from_y, *from_y, label.as_ref()?, false),
+        AnnotationItem::Label { x, y, text, .. } => (*x, *y, *y, text, true),
         AnnotationItem::Line { .. } => return None,
     };
     let text = label.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() { return None; }
+    if text.is_empty() {
+        return None;
+    }
     let text = crate::typography::fit(&text, 14., font, 340.);
-    let width = measure_text(&text, 14., font).ceil() as i32 + 24;
-    let mut pos = Callout { x, y: if standalone { top } else { top - 38 }, width, text,
-        color: parse_color(color.as_deref()) };
-    if let Some((left, screen_top, right, screen_bottom)) = monitor_at(x, top) {
-        pos.x = x.clamp(left + 6, (right - width - 6).max(left + 6));
-        if !standalone && pos.y < screen_top + 6 { pos.y = bottom + 8; }
-        pos.y = pos.y.clamp(screen_top + 6, (screen_bottom - 36).max(screen_top + 6));
+    let width = measure_text(&text, 14., font).ceil() as i32 + 2 * CALLOUT_PADDING;
+    let mut pos = Callout {
+        x,
+        y: if standalone { top } else { top - 38 },
+        width,
+        text,
+    };
+    let screen = monitor_at(x, top);
+    let fits = |x: i32| screen.is_none_or(|(l, _, r, _)| x >= l + 6 && x + width <= r - 6);
+    match item {
+        AnnotationItem::Arrow {
+            from_x,
+            from_y,
+            to_x,
+            to_y,
+            ..
+        } => {
+            // Put the caption behind the tail so even an upward arrow stays legible.
+            let behind = if to_x >= from_x {
+                from_x - width - 9
+            } else {
+                from_x + 9
+            };
+            if fits(behind) {
+                pos.x = behind;
+                pos.y = from_y - 15;
+            } else if to_y < from_y {
+                pos.y = from_y + 8;
+            }
+        }
+        AnnotationItem::Circle { cx, cy, rx, .. } => {
+            // Beside a small control keeps the row above it unobstructed.
+            let left = cx - rx.abs() - width - 10;
+            let right = cx + rx.abs() + 10;
+            if let Some(side) = [left, right].into_iter().find(|x| fits(*x)) {
+                pos.x = side;
+                pos.y = cy - 15;
+            }
+        }
+        _ => {}
+    }
+    if let Some((left, screen_top, right, screen_bottom)) = screen {
+        pos.x = pos.x.clamp(left + 6, (right - width - 6).max(left + 6));
+        if !standalone && pos.y < screen_top + 6 {
+            pos.y = bottom + 8;
+        }
+        pos.y = pos
+            .y
+            .clamp(screen_top + 6, (screen_bottom - 36).max(screen_top + 6));
     }
     Some(pos)
 }
 
+fn layout_labels(items: &[AnnotationItem], font: Option<&Font>) -> Vec<Callout> {
+    let mut placed: Vec<Callout> = Vec::new();
+    for item in items {
+        let Some(mut label) = callout(item, font) else {
+            continue;
+        };
+        // Explicit text and numbered hints keep their exact screen coordinates.
+        if !matches!(item, AnnotationItem::Label { .. }) {
+            let screen = monitor_at(label.x, label.y);
+            for offset in [0, -36, 36, -72, 72] {
+                let y = label.y + offset;
+                if screen.is_some_and(|(_, top, _, bottom)| y < top + 4 || y + 34 > bottom) {
+                    continue;
+                }
+                if !placed.iter().any(|p| {
+                    (p.y - y).abs() < 34
+                        && label.x < p.x + p.width + 4
+                        && p.x < label.x + label.width + 4
+                }) {
+                    label.y = y;
+                    break;
+                }
+            }
+        }
+        placed.push(label);
+    }
+    placed
+}
+
 pub fn compute_bounds(items: &[AnnotationItem]) -> Option<(i32, i32, i32, i32)> {
-    let labels = items.iter().filter_map(|item| callout(item, inter(true))).collect::<Vec<_>>();
+    let labels = layout_labels(items, inter(true));
     bounds(items, &labels)
 }
 
@@ -244,7 +387,13 @@ fn bounds(items: &[AnnotationItem], labels: &[Callout]) -> Option<(i32, i32, i32
     };
     for item in items {
         match item {
-            AnnotationItem::Box { x, y, width, height, .. } => {
+            AnnotationItem::Box {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => {
                 include(*x, *y);
                 include(x + (*width).max(6), y + (*height).max(6));
             }
@@ -253,12 +402,20 @@ fn bounds(items: &[AnnotationItem], labels: &[Callout]) -> Option<(i32, i32, i32
                 include(cx - rx.abs(), cy - ry);
                 include(cx + rx.abs(), cy + ry);
             }
-            AnnotationItem::Arrow { from_x, from_y, to_x, to_y, .. } => {
+            AnnotationItem::Arrow {
+                from_x,
+                from_y,
+                to_x,
+                to_y,
+                ..
+            } => {
                 include(*from_x, *from_y);
                 include(*to_x, *to_y);
             }
             AnnotationItem::Line { points, .. } => {
-                for &(x, y) in points { include(x, y); }
+                for &(x, y) in points {
+                    include(x, y);
+                }
             }
             AnnotationItem::Label { .. } => {}
         }
@@ -267,12 +424,19 @@ fn bounds(items: &[AnnotationItem], labels: &[Callout]) -> Option<(i32, i32, i32
         include(label.x, label.y);
         include(label.x + label.width, label.y + 30);
     }
-    if l == i32::MAX { return None; }
-    Some((l - 20, t - 20, (r - l + 40).clamp(16, 3840), (b - t + 40).clamp(16, 2160)))
+    if l == i32::MAX {
+        return None;
+    }
+    Some((
+        l - 20,
+        t - 20,
+        (r - l + 40).clamp(16, 3840),
+        (b - t + 40).clamp(16, 2160),
+    ))
 }
 
 fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(i32, i32, Pixmap)> {
-    let labels = items.iter().filter_map(|item| callout(item, font)).collect::<Vec<_>>();
+    let labels = layout_labels(items, font);
     let (ox, oy, w, h) = bounds(items, &labels)?;
     let mut pixmap = Pixmap::new(w as u32, h as u32)?;
 
@@ -311,12 +475,14 @@ fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(
                     pixmap.stroke_path(
                         &path,
                         &border,
-                        &Stroke { width: 2.0, ..Stroke::default() },
+                        &Stroke {
+                            width: 2.0,
+                            ..Stroke::default()
+                        },
                         Transform::identity(),
                         None,
                     );
                 }
-
             }
 
             AnnotationItem::Circle {
@@ -345,12 +511,14 @@ fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(
                     pixmap.stroke_path(
                         &path,
                         &border,
-                        &Stroke { width: 2.0, ..Stroke::default() },
+                        &Stroke {
+                            width: 2.0,
+                            ..Stroke::default()
+                        },
                         Transform::identity(),
                         None,
                     );
                 }
-
             }
 
             AnnotationItem::Arrow {
@@ -412,7 +580,6 @@ fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(
                     hp.anti_alias = true;
                     pixmap.fill_path(&head, &hp, FillRule::Winding, Transform::identity(), None);
                 }
-
             }
 
             AnnotationItem::Line {
@@ -458,18 +625,52 @@ fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(
         let w = label.width as f32;
         let mut paint = Paint::default();
         for (spread, dy, alpha) in [(4., 2., 12), (2., 1., 21), (1., 1., 32)] {
-            let path = rounded_rect(x - spread, y + dy - spread, w + spread * 2., 30. + spread * 2., 8. + spread)?;
+            let path = rounded_rect(
+                x - spread,
+                y + dy - spread,
+                w + spread * 2.,
+                30. + spread * 2.,
+                8. + spread,
+            )?;
             paint.set_color(Color::from_rgba8(0, 0, 0, alpha));
-            pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
         let path = rounded_rect(x, y, w, 30., 8.)?;
-        let (r, g, b) = label.color;
-        paint.set_color(Color::from_rgba8(15 + r / 24, 15 + g / 24, 15 + b / 24, 255));
-        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        paint.set_color(Color::from_rgba8(16, 16, 19, 255));
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
         paint.set_color(Color::from_rgba8(255, 255, 255, 65));
-        pixmap.stroke_path(&path, &paint, &Stroke { width: 1., ..Stroke::default() }, Transform::identity(), None);
+        pixmap.stroke_path(
+            &path,
+            &paint,
+            &Stroke {
+                width: 1.,
+                ..Stroke::default()
+            },
+            Transform::identity(),
+            None,
+        );
         if let Some(f) = font {
-            draw_text_premul(&mut pixmap, f, &label.text, 14., x as i32 + 12, y as i32 + 20, (250,250,251));
+            draw_text_premul(
+                &mut pixmap,
+                f,
+                &label.text,
+                14.,
+                x as i32 + CALLOUT_PADDING,
+                y as i32 + 20,
+                (250, 250, 251),
+            );
         }
     }
     Some((ox, oy, pixmap))
@@ -477,10 +678,16 @@ fn render_annotations(items: &[AnnotationItem], font: Option<&Font>) -> Option<(
 
 pub fn preview(path: &str) -> Result<()> {
     let item = AnnotationItem::Box {
-        x: 150, y: 180, width: 268, height: 36, label: Some("Quarterly report.pdf".into()),
-        color: None, fill_alpha: None,
+        x: 150,
+        y: 180,
+        width: 268,
+        height: 36,
+        label: Some("Quarterly report.pdf".into()),
+        color: None,
+        fill_alpha: None,
     };
-    let (_, _, pm) = render_annotations(&[item], inter(true)).ok_or_else(|| anyhow!("No annotation"))?;
+    let (_, _, pm) =
+        render_annotations(&[item], inter(true)).ok_or_else(|| anyhow!("No annotation"))?;
     pm.save_png(path)?;
     Ok(())
 }
@@ -513,7 +720,7 @@ pub fn parse_color(name: Option<&str>) -> (u8, u8, u8) {
     }
 }
 
-fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+pub(crate) fn rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
     let r = r.min(w * 0.5).min(h * 0.5);
     let mut pb = PathBuilder::new();
     pb.move_to(x + r, y);
@@ -549,6 +756,51 @@ fn ellipse_path(cx: f32, cy: f32, rx: f32, ry: f32) -> Option<tiny_skia::Path> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn callout_text_has_even_padding_and_no_color_marker() {
+        let font = inter(true);
+        let render = |color: &str| {
+            let item = AnnotationItem::Label {
+                x: 200,
+                y: 120,
+                text: "Compact mode".into(),
+                color: Some(color.into()),
+            };
+            let label = callout(&item, font).unwrap();
+            assert_eq!(
+                label.width,
+                measure_text(&label.text, 14., font).ceil() as i32 + 24
+            );
+            render_annotations(&[item], font).unwrap().2
+        };
+        assert_eq!(render("blue").data(), render("green").data());
+    }
+
+    #[test]
+    fn arrow_label_stays_behind_the_tail_and_circles_use_the_same_row() {
+        let arrow = AnnotationItem::Arrow {
+            from_x: 480,
+            from_y: 320,
+            to_x: 560,
+            to_y: 230,
+            label: Some("Edit".into()),
+            color: None,
+        };
+        let a = callout(&arrow, None).unwrap();
+        assert!(a.x + a.width < 480);
+        let circle = AnnotationItem::Circle {
+            cx: 450,
+            cy: 360,
+            rx: 30,
+            ry: None,
+            label: Some("Save".into()),
+            color: None,
+        };
+        let c = callout(&circle, None).unwrap();
+        assert_eq!(c.y + 15, 360);
+        assert!(c.x + c.width < 420);
+    }
 
     #[test]
     fn computes_tight_overlay_bounds_and_renders_all_primitives() {

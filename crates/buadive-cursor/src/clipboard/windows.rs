@@ -1,5 +1,5 @@
 //! `CF_HDROP` file copies, identical to Ctrl+C in File Explorer.
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use std::ffi::c_void;
 use std::path::PathBuf;
 
@@ -80,7 +80,10 @@ fn build_cf_hdrop_bytes(paths: &[PathBuf]) -> Vec<u8> {
     };
     let mut buf = Vec::with_capacity(header_size + utf16.len() * 2);
     let hdr_bytes = unsafe {
-        std::slice::from_raw_parts((&header as *const DropFilesHeader) as *const u8, header_size)
+        std::slice::from_raw_parts(
+            (&header as *const DropFilesHeader) as *const u8,
+            header_size,
+        )
     };
     buf.extend_from_slice(hdr_bytes);
     for unit in utf16 {

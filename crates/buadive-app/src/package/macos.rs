@@ -29,16 +29,24 @@ pub fn updates_dir() -> Result<PathBuf> {
 pub fn replace_bundle(target: &Path, archive: &Path) -> Result<()> {
     let folder = target.parent().context("Missing installation folder")?;
     let stage = folder.join(format!(".bua-dive-update-{}", std::process::id()));
-    fs::create_dir(&stage).context("BUA Dive cannot write to its folder. Move it to Applications.")?;
+    fs::create_dir(&stage)
+        .context("BUA Dive cannot write to its folder. Move it to Applications.")?;
     let result = swap(target, archive, &stage);
     let _ = fs::remove_dir_all(&stage);
     result
 }
 
 fn swap(target: &Path, archive: &Path, stage: &Path) -> Result<()> {
-    let status = Command::new("/usr/bin/ditto").args(["-x", "-k"]).arg(archive).arg(stage).status()?;
+    let status = Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(archive)
+        .arg(stage)
+        .status()?;
     let next = stage.join(BUNDLE);
-    ensure!(status.success() && next.is_dir(), "The update could not be unpacked");
+    ensure!(
+        status.success() && next.is_dir(),
+        "The update could not be unpacked"
+    );
     let previous = stage.join("previous.app");
     fs::rename(target, &previous)?;
     if let Err(err) = fs::rename(&next, target) {
@@ -49,7 +57,10 @@ fn swap(target: &Path, archive: &Path, stage: &Path) -> Result<()> {
 }
 
 pub fn launch(bundle: &Path) -> Result<()> {
-    let status = Command::new("/usr/bin/open").arg("-n").arg(bundle).status()?;
+    let status = Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(bundle)
+        .status()?;
     ensure!(status.success(), "BUA Dive was updated. Open it again.");
     Ok(())
 }
@@ -57,7 +68,14 @@ pub fn launch(bundle: &Path) -> Result<()> {
 pub fn report_error(error: &anyhow::Error) {
     tracing::error!("{error:#}");
     let _ = Command::new("/usr/bin/osascript")
-        .args(["-e", "on run argv", "-e", "display alert \"BUA Dive\" message (item 1 of argv)", "-e", "end run"])
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display alert \"BUA Dive\" message (item 1 of argv)",
+            "-e",
+            "end run",
+        ])
         .arg(format!("{error:#}"))
         .status();
 }
@@ -65,7 +83,10 @@ pub fn report_error(error: &anyhow::Error) {
 #[test]
 fn update_swaps_the_bundle_and_keeps_it_when_the_archive_is_bad() -> Result<()> {
     let root = std::env::temp_dir().join(format!("bua-bundle-{}", std::process::id()));
-    let (installed, built) = (root.join("Applications").join(BUNDLE), root.join("build").join(BUNDLE));
+    let (installed, built) = (
+        root.join("Applications").join(BUNDLE),
+        root.join("build").join(BUNDLE),
+    );
     for (bundle, data) in [(&installed, "old"), (&built, "new")] {
         fs::create_dir_all(bundle)?;
         fs::write(bundle.join("app"), data)?;
@@ -75,7 +96,11 @@ fn update_swaps_the_bundle_and_keeps_it_when_the_archive_is_bad() -> Result<()> 
     assert!(replace_bundle(&installed, &zip).is_err());
     assert_eq!(fs::read_to_string(installed.join("app"))?, "old");
 
-    let status = Command::new("/usr/bin/ditto").args(["-c", "-k", "--keepParent"]).arg(&built).arg(&zip).status()?;
+    let status = Command::new("/usr/bin/ditto")
+        .args(["-c", "-k", "--keepParent"])
+        .arg(&built)
+        .arg(&zip)
+        .status()?;
     ensure!(status.success(), "ditto failed");
     replace_bundle(&installed, &zip)?;
     assert_eq!(fs::read_to_string(installed.join("app"))?, "new");

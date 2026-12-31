@@ -19,9 +19,12 @@ impl StreamedAction {
     pub fn is_game_direction(&self) -> bool {
         self.step.tool == "hotkey"
             && self.step.args.as_object().is_some_and(|args| {
-                args.len() == 1 && args.get("keys").and_then(Value::as_str).is_some_and(|key| {
-                    ["left", "right", "up"].iter().any(|k| key.eq_ignore_ascii_case(k))
-                })
+                args.len() == 1
+                    && args.get("keys").and_then(Value::as_str).is_some_and(|key| {
+                        ["left", "right", "up"]
+                            .iter()
+                            .any(|k| key.eq_ignore_ascii_case(k))
+                    })
             })
     }
 }
@@ -86,7 +89,11 @@ impl StreamingActionParser {
     /// CLI early execution accepts only a top-level steps array. Other replies
     /// are still handled by the normal buffered decision parser.
     pub fn steps_first() -> Self {
-        Self { cli_step: Some(ObjectScan::default()), thought_emitted: true, ..Self::new() }
+        Self {
+            cli_step: Some(ObjectScan::default()),
+            thought_emitted: true,
+            ..Self::new()
+        }
     }
 
     pub fn has_failed(&self) -> bool {
@@ -111,14 +118,31 @@ impl StreamingActionParser {
             }
             return Vec::new();
         }
-        if self.buffer.len() + chunk.len() > MAX_STREAM_RECORD_BYTES * 4 {
+        if self.buffer.len() - self.scan_pos + chunk.len() > MAX_STREAM_RECORD_BYTES * 4 {
             self.failed = true;
             return vec![StreamParseEvent::Rejected {
                 reason: "stream buffer exceeded safety size limit".into(),
             }];
         }
         self.buffer.push_str(chunk);
-        self.drain_available(false)
+        let out = self.drain_available(false);
+        self.compact_consumed();
+        out
+    }
+
+    /// Drop the consumed prefix so the size cap bounds in-flight bytes,
+    /// not the cumulative stream. Thought extraction reads from the buffer
+    /// start, so only compact once it has been emitted (or in JsonLines
+    /// mode, where no envelope thought is pending).
+    fn compact_consumed(&mut self) {
+        if self.scan_pos == 0 {
+            return;
+        }
+        if !self.thought_emitted && self.mode != StreamMode::JsonLines {
+            return;
+        }
+        self.buffer.drain(..self.scan_pos);
+        self.scan_pos = 0;
     }
 
     /// Flushes any final buffered line/object when the provider stream finishes cleanly.
@@ -158,11 +182,16 @@ impl StreamingActionParser {
         }
         if self.cli_step.is_some() {
             // Never scan prose, a quoted example or a thought for tool names.
-            let Some(rest) = self.buffer.trim_start().strip_prefix('{')
+            let Some(rest) = self
+                .buffer
+                .trim_start()
+                .strip_prefix('{')
                 .and_then(|s| s.trim_start().strip_prefix("\"steps\""))
                 .and_then(|s| s.trim_start().strip_prefix(':'))
                 .and_then(|s| s.trim_start().strip_prefix('['))
-            else { return };
+            else {
+                return;
+            };
             self.scan_pos = self.buffer.len() - rest.len();
             self.in_steps_array = true;
             self.mode = StreamMode::EnvelopeSteps;
@@ -230,7 +259,10 @@ impl StreamingActionParser {
                     if let Some(end) = find_complete_json_object(rest) {
                         let slice = rest[..=end].trim().to_string();
                         let trailing = rest[end + 1..].trim();
-                        if !trailing.is_empty() && !trailing.starts_with('{') && !trailing.starts_with("```") {
+                        if !trailing.is_empty()
+                            && !trailing.starts_with('{')
+                            && !trailing.starts_with("```")
+                        {
                             self.failed = true;
                             out.push(StreamParseEvent::Rejected {
                                 reason: "unexpected trailing prose after JSON action".into(),
@@ -398,19 +430,24 @@ impl StreamingActionParser {
             if !val["tool"].is_string()
                 || (args.is_none() && !plain_shot)
                 || fields != obj.len() + args.map_or(0, Map::len)
-                || obj.keys().any(|k| !matches!(k.as_str(), "tool" | "args" | "seq"))
-                || obj.get("seq").is_some_and(|v| v.as_u64() != Some(self.next_implicit_seq))
+                || obj
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "tool" | "args" | "seq"))
+                || obj
+                    .get("seq")
+                    .is_some_and(|v| v.as_u64() != Some(self.next_implicit_seq))
             {
                 self.failed = true;
-                out.push(StreamParseEvent::Rejected { reason: "Expected the next complete tool step".into() });
+                out.push(StreamParseEvent::Rejected {
+                    reason: "Expected the next complete tool step".into(),
+                });
                 return;
             }
         }
 
         // Optional thought/plan-only JSONL header record (e.g. `{"thought":"..."}`)
-        let has_action_key = obj.contains_key("op")
-            || obj.contains_key("tool")
-            || obj.contains_key("done");
+        let has_action_key =
+            obj.contains_key("op") || obj.contains_key("tool") || obj.contains_key("done");
         if let Some(th) = obj
             .get("thought")
             .or_else(|| obj.get("plan"))
@@ -591,13 +628,21 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
     }
     match tool {
         "open_url" => {
-            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if url.is_empty() {
                 return Err("open_url requires non-empty 'url'".into());
             }
         }
         "open_app" => {
-            let app = args.get("app").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let app = args
+                .get("app")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if app.is_empty() {
                 return Err("open_app requires non-empty 'app'".into());
             }
@@ -627,12 +672,21 @@ pub fn validate_tool_schema(tool: &str, args: &Value) -> Result<(), String> {
             }
         }
         "app_control" => {
-            if args.get("action").and_then(|v| v.as_str()).and_then(buadive_core::AppCommand::from_id).is_none() {
+            if args
+                .get("action")
+                .and_then(|v| v.as_str())
+                .and_then(buadive_core::AppCommand::from_id)
+                .is_none()
+            {
                 return Err("app_control requires action stop_listening, hide_notch, show_notch or open_window".into());
             }
         }
         "hold_key" => {
-            let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let key = args
+                .get("key")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
             if key.is_empty() {
                 return Err("hold_key requires non-empty 'key'".into());
             }
@@ -690,51 +744,212 @@ pub fn is_reversible_early_stream_tool(tool: &str, args: &Value) -> bool {
 
 /// Whole labels of controls that send, publish, buy or delete.
 const CONSEQUENTIAL_LABELS: &[&str] = &[
-    "send", "post", "publish", "comment", "submit order", "buy now", "place order", "place your order",
-    "pay", "delete", "delete permanently", "remove",
+    "send",
+    "post",
+    "publish",
+    "comment",
+    "submit order",
+    "buy now",
+    "place order",
+    "place your order",
+    "pay",
+    "delete",
+    "delete permanently",
+    "remove",
     // Polish
-    "wyślij", "opublikuj", "skomentuj", "kup", "kupuję i płacę", "zamawiam", "złóż zamówienie", "zapłać",
-    "usuń", "skasuj",
+    "wyślij",
+    "opublikuj",
+    "skomentuj",
+    "kup",
+    "kupuję i płacę",
+    "zamawiam",
+    "złóż zamówienie",
+    "zapłać",
+    "usuń",
+    "skasuj",
+    // Romanian, without diacritics
+    "trimite",
+    "trimiteti",
+    "expediaza",
+    "publica",
+    "publicati",
+    "posteaza",
+    "postati",
+    "comenteaza",
+    "distribuie acum",
+    "cumpara",
+    "cumparati",
+    "plateste",
+    "platiti",
+    "comanda",
+    "comanda acum",
+    "trimite comanda",
+    "plaseaza comanda",
+    "plasati comanda",
+    "finalizeaza comanda",
+    "finalizati comanda",
+    "confirma comanda",
+    "confirma plata",
+    "autorizeaza",
+    "transfera",
+    "sterge",
+    "stergeti",
+    "elimina",
+    "eliminati",
+    // German
+    "senden",
+    "absenden",
+    "abschicken",
+    "posten",
+    "veröffentlichen",
+    "kommentieren",
+    "kaufen",
+    "bestellen",
+    "bestellung aufgeben",
+    "bestellung bestätigen",
+    "kauf abschließen",
+    "kauf bestätigen",
+    "bezahlen",
+    "zahlen",
+    "zahlung bestätigen",
+    "überweisen",
+    "löschen",
+    "entfernen",
 ];
 
 /// The same for labels that go on: "Send message", "Kup teraz".
 const CONSEQUENTIAL_PREFIXES: &[&str] = &[
-    "send ", "delete ", "buy ", "pay ",
+    "send ",
+    "delete ",
+    "buy ",
+    "pay ",
     // Polish
-    "wyślij ", "opublikuj ", "kup ", "zamawiam ", "zapłać ", "usuń ", "skasuj ",
+    "wyślij ",
+    "opublikuj ",
+    "kup ",
+    "zamawiam ",
+    "zapłać ",
+    "usuń ",
+    "skasuj ",
+    // Romanian, without diacritics
+    "trimite ",
+    "trimiteti ",
+    "publica ",
+    "posteaza ",
+    "cumpara ",
+    "cumparati ",
+    "plateste ",
+    "platiti ",
+    "sterge ",
+    "stergeti ",
+    "elimina ",
+    "eliminati ",
+    // German
+    "senden ",
+    "kaufen ",
+    "bestellen ",
+    "bezahlen ",
+    "löschen ",
+];
+
+/// German puts the verb last: "Nachricht senden", "Zahlungspflichtig bestellen", "Endgültig löschen".
+const CONSEQUENTIAL_SUFFIXES: &[&str] = &[
+    " senden",
+    " absenden",
+    " abschicken",
+    " veröffentlichen",
+    " kaufen",
+    " bestellen",
+    " bezahlen",
+    " zahlen",
+    " überweisen",
+    " löschen",
 ];
 
 /// Whether a control with this label sends, publishes, buys or deletes something.
 pub fn is_consequential_label(label: &str) -> bool {
-    let low = label.to_lowercase();
+    // Romanian labels appear with and without diacritics. Other languages keep theirs.
+    let low = buadive_core::romanian::fold(label);
     // "Delete…" and "🗑 Delete"
     let low = low.trim_matches(|c: char| !c.is_alphanumeric());
     // These reorder shapes in drawing apps.
-    if low.starts_with("send to back") || low.starts_with("send backward") {
+    if [
+        "send to back",
+        "send backward",
+        "trimite in spate",
+        "trimite mai in spate",
+        "trimite in plan",
+        "in den hintergrund",
+        "nach hinten",
+    ]
+    .iter()
+    .any(|p| low.starts_with(p))
+    {
         return false;
     }
-    CONSEQUENTIAL_LABELS.contains(&low) || CONSEQUENTIAL_PREFIXES.iter().any(|p| low.starts_with(p))
+    CONSEQUENTIAL_LABELS.contains(&low)
+        || CONSEQUENTIAL_PREFIXES.iter().any(|p| low.starts_with(p))
+        || CONSEQUENTIAL_SUFFIXES.iter().any(|s| low.ends_with(s))
+        || buadive_core::french::is_consequential_label(label)
+        || buadive_core::chinese::is_consequential_label(label)
 }
 
 /// Whether Enter in a text box with this label sends a message or comment.
 pub fn is_message_field(label: &str) -> bool {
-    let low = label.to_lowercase();
-    ["message", "comment", "reply", "wiadomoś", "komentarz", "odpowied"].iter().any(|w| low.contains(w))
-        && !["search", "szukaj"].iter().any(|w| low.contains(w))
+    if buadive_core::french::is_search_field(label) || buadive_core::chinese::is_search_field(label)
+    {
+        return false;
+    }
+    if buadive_core::french::is_message_field(label)
+        || buadive_core::chinese::is_message_field(label)
+    {
+        return true;
+    }
+    let low = buadive_core::romanian::fold(label);
+    // Whole German words, because "Benachrichtigungen" and "Verantwortlich" are not message boxes.
+    let german = |test: fn(&str) -> bool| low.split(|c: char| !c.is_alphanumeric()).any(test);
+    ([
+        "message",
+        "comment",
+        "reply",
+        "wiadomoś",
+        "komentarz",
+        "odpowied",
+        "mesaj",
+        "comentari",
+        "raspun",
+        "komment",
+    ]
+    .iter()
+    .any(|w| low.contains(w))
+        || german(|w| {
+            w.starts_with("nachricht") || w.ends_with("nachricht") || w.starts_with("antwort")
+        }))
+        && !["search", "szukaj", "cauta"]
+            .iter()
+            .any(|w| low.contains(w))
+        && !german(|w| w.starts_with("such") || w.starts_with("durchsuch"))
 }
 
 /// Identifies actions that transmit, publish, purchase, or permanently delete so the ExecutionGate
 /// requires explicit authorization and NEVER auto-retries them!
 pub fn is_consequential_step(tool: &str, args: &Value) -> bool {
     match tool {
-        "click" => args.get("name").and_then(|v| v.as_str()).is_some_and(is_consequential_label),
+        "click" => args
+            .get("name")
+            .and_then(|v| v.as_str())
+            .is_some_and(is_consequential_label),
         "type_text" => {
             // Pressing Enter inside a message/comment composer transmits immediately
             let enter = args
                 .get("press_enter")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            enter && args.get("name").and_then(|v| v.as_str()).is_some_and(is_message_field)
+            enter
+                && args
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(is_message_field)
         }
         "hotkey" => {
             let keys = args
@@ -744,7 +959,12 @@ pub fn is_consequential_step(tool: &str, args: &Value) -> bool {
                 .to_ascii_lowercase();
             matches!(
                 keys.as_str(),
-                "ctrl+enter" | "shift+delete" | "cmd+enter" | "cmd+return" | "command+enter" | "cmd+option+delete"
+                "ctrl+enter"
+                    | "shift+delete"
+                    | "cmd+enter"
+                    | "cmd+return"
+                    | "command+enter"
+                    | "cmd+option+delete"
             )
         }
         _ => false,
@@ -820,17 +1040,26 @@ mod tests {
             let mut parser = StreamingActionParser::steps_first();
             let mut events = parser.push_chunk(&batch[..split]);
             let mut limit = prefix.len();
-            let completed = steps.iter().take_while(|step| {
-                limit += step.len() + 1;
-                limit - 1 <= split
-            }).count();
-            assert_eq!(events.len(), completed, "delayed or premature dispatch at byte {split}");
+            let completed = steps
+                .iter()
+                .take_while(|step| {
+                    limit += step.len() + 1;
+                    limit - 1 <= split
+                })
+                .count();
+            assert_eq!(
+                events.len(),
+                completed,
+                "delayed or premature dispatch at byte {split}"
+            );
             events.extend(parser.push_chunk(&batch[split..]));
             assert!(parser.finish().is_empty());
             assert!(!parser.has_failed());
             assert_eq!(events.len(), steps.len());
             for (i, event) in events.iter().enumerate() {
-                let StreamParseEvent::Action(action) = event else { panic!("{event:?}") };
+                let StreamParseEvent::Action(action) = event else {
+                    panic!("{event:?}")
+                };
                 assert_eq!(action.seq, i as u64 + 1);
                 assert_eq!(action.is_game_direction(), i < 4);
                 if i < 4 {
@@ -839,7 +1068,10 @@ mod tests {
                     assert_eq!(action.step.tool, "screenshot");
                     assert_eq!(action.step.args, serde_json::json!({}));
                 }
-                assert!(!is_reversible_early_stream_tool(&action.step.tool, &action.step.args));
+                assert!(!is_reversible_early_stream_tool(
+                    &action.step.tool,
+                    &action.step.args
+                ));
             }
         }
     }
@@ -847,16 +1079,25 @@ mod tests {
     #[test]
     fn cli_directions_exclude_shortcuts_drop_typing_holds_and_target_overrides() {
         for args in [
-            r#"{"keys":"down"}"#, r#"{"keys":"space"}"#, r#"{"keys":"enter"}"#,
-            r#"{"keys":"z"}"#, r#"{"keys":"alt+left"}"#, r#"{"keys":"left,right"}"#,
-            r#"{"keys":"right","x":1,"y":2}"#, r#"{"keys":"up","repeat":3}"#,
-            r#"{"combo":"up"}"#, r#"{"keys":["left"]}"#,
+            r#"{"keys":"down"}"#,
+            r#"{"keys":"space"}"#,
+            r#"{"keys":"enter"}"#,
+            r#"{"keys":"z"}"#,
+            r#"{"keys":"alt+left"}"#,
+            r#"{"keys":"left,right"}"#,
+            r#"{"keys":"right","x":1,"y":2}"#,
+            r#"{"keys":"up","repeat":3}"#,
+            r#"{"combo":"up"}"#,
+            r#"{"keys":["left"]}"#,
         ] {
             let mut parser = StreamingActionParser::steps_first();
             let wire = format!(r#"{{"steps":[{{"tool":"hotkey","args":{args}}}]}}"#);
-            assert!(!parser.push_chunk(&wire).iter().any(|e| {
-                matches!(e, StreamParseEvent::Action(action) if action.is_game_direction())
-            }), "{args}");
+            assert!(
+                !parser.push_chunk(&wire).iter().any(|e| {
+                    matches!(e, StreamParseEvent::Action(action) if action.is_game_direction())
+                }),
+                "{args}"
+            );
         }
     }
 
@@ -864,9 +1105,14 @@ mod tests {
     fn cli_fragmented_nested_values_do_not_hide_or_invent_directions() {
         let batch = r#"{"steps":[{"tool":"screenshot","args":{"region":[1,2,3,4],"note":"a \"}: { \\","extra":{"n":1}}},{"tool":"hotkey","args":{"keys":"left"}}]}"#;
         let mut parser = StreamingActionParser::steps_first();
-        let records = batch.chars().flat_map(|ch| parser.push_chunk(&ch.to_string())).collect::<Vec<_>>();
-        assert!(matches!(records.as_slice(), [StreamParseEvent::Action(frame), StreamParseEvent::Action(key)]
-            if frame.step.tool == "screenshot" && !frame.is_game_direction() && key.is_game_direction()));
+        let records = batch
+            .chars()
+            .flat_map(|ch| parser.push_chunk(&ch.to_string()))
+            .collect::<Vec<_>>();
+        assert!(
+            matches!(records.as_slice(), [StreamParseEvent::Action(frame), StreamParseEvent::Action(key)]
+            if frame.step.tool == "screenshot" && !frame.is_game_direction() && key.is_game_direction())
+        );
     }
 
     #[test]
@@ -876,7 +1122,9 @@ mod tests {
         let mut seen = Vec::new();
         for (i, ch) in json.char_indices() {
             for event in parser.push_chunk(&ch.to_string()) {
-                let StreamParseEvent::Action(action) = event else { panic!("{event:?}") };
+                let StreamParseEvent::Action(action) = event else {
+                    panic!("{event:?}")
+                };
                 assert!(json[..=i].ends_with("}}"));
                 seen.push(action.seq);
             }
@@ -901,7 +1149,11 @@ mod tests {
         ] {
             let mut parser = StreamingActionParser::steps_first();
             let records = parser.push_chunk(response);
-            assert!(!records.iter().any(|e| matches!(e, StreamParseEvent::Action(_))));
+            assert!(
+                !records
+                    .iter()
+                    .any(|e| matches!(e, StreamParseEvent::Action(_)))
+            );
         }
     }
 
@@ -909,7 +1161,9 @@ mod tests {
 
     #[test]
     fn app_control_accepts_only_known_actions() {
-        let check = |action: &str| validate_tool_schema("app_control", &serde_json::json!({"action": action}));
+        let check = |action: &str| {
+            validate_tool_schema("app_control", &serde_json::json!({"action": action}))
+        };
         assert!(check("stop_listening").is_ok() && check("show_notch").is_ok());
         assert!(check("start_listening").is_err());
         assert!(validate_tool_schema("app_control", &serde_json::json!({})).is_err());
@@ -918,9 +1172,11 @@ mod tests {
     #[test]
     fn streams_strict_jsonl_records_across_split_chunks_and_normalizes_wait_for() {
         let mut parser = StreamingActionParser::new();
-        assert!(parser
-            .push_chunk("{\"seq\":1,\"op\":\"open_url\",\"url\":\"https://www.you")
-            .is_empty());
+        assert!(
+            parser
+                .push_chunk("{\"seq\":1,\"op\":\"open_url\",\"url\":\"https://www.you")
+                .is_empty()
+        );
         let ev1 = parser.push_chunk("tube.com/\"}\n{\"seq\":2,\"op\":\"wait_for\",\"role\":");
         assert_eq!(ev1.len(), 1);
         match &ev1[0] {
@@ -952,8 +1208,13 @@ mod tests {
     fn streams_individual_steps_from_envelope_array_before_response_completes() {
         let mut parser = StreamingActionParser::new();
         let e1 = parser.push_chunk(r#"{"thought":"Open YouTube","steps":[{"tool":"open_url","args":{"url":"https://www.youtube.com/"}}"#);
-        assert!(e1.iter().any(|e| matches!(e, StreamParseEvent::Thought(t) if t == "Open YouTube")));
-        assert!(e1.iter().any(|e| matches!(e, StreamParseEvent::Action(a) if a.seq == 1 && a.step.tool == "open_url")));
+        assert!(
+            e1.iter()
+                .any(|e| matches!(e, StreamParseEvent::Thought(t) if t == "Open YouTube"))
+        );
+        assert!(e1.iter().any(
+            |e| matches!(e, StreamParseEvent::Action(a) if a.seq == 1 && a.step.tool == "open_url")
+        ));
 
         // Second step arrives incrementally before the array even closes!
         let e2 = parser.push_chunk(r#",{"tool":"click","args":{"name":"Send"}}"#);
@@ -961,13 +1222,18 @@ mod tests {
         match &e2[0] {
             StreamParseEvent::Action(a) => {
                 assert_eq!(a.seq, 2);
-                assert!(a.is_consequential, "clicking Send must be flagged consequential");
+                assert!(
+                    a.is_consequential,
+                    "clicking Send must be flagged consequential"
+                );
             }
             other => panic!("unexpected: {other:?}"),
         }
 
         let e3 = parser.push_chunk(r#",{"tool":"done","args":{"summary":"All set"}}]}"#);
-        assert!(matches!(e3.as_slice(), [StreamParseEvent::Done { seq: 3, summary }] if summary == "All set"));
+        assert!(
+            matches!(e3.as_slice(), [StreamParseEvent::Done { seq: 3, summary }] if summary == "All set")
+        );
     }
 
     #[test]
@@ -980,38 +1246,218 @@ mod tests {
             1
         );
         let dup = p1.push_chunk("{\"seq\":1,\"op\":\"open_app\",\"app\":\"calc\"}\n");
-        assert!(matches!(dup.as_slice(), [StreamParseEvent::Rejected { .. }]));
+        assert!(matches!(
+            dup.as_slice(),
+            [StreamParseEvent::Rejected { .. }]
+        ));
         assert!(p1.has_failed());
 
         // Disallowed shell op
         let mut p2 = StreamingActionParser::new();
         let bad = p2.push_chunk("{\"seq\":1,\"op\":\"run_shell\",\"cmd\":\"rm -rf /\"}\n");
-        assert!(matches!(bad.as_slice(), [StreamParseEvent::Rejected { .. }]));
+        assert!(matches!(
+            bad.as_slice(),
+            [StreamParseEvent::Rejected { .. }]
+        ));
 
         // Trailing prose after done
         let mut p3 = StreamingActionParser::new();
         let done = p3.push_chunk("{\"seq\":1,\"done\":\"Finished\"}\n");
         assert!(matches!(done.as_slice(), [StreamParseEvent::Done { .. }]));
         let prose = p3.push_chunk("Hope that helps!");
-        assert!(matches!(prose.as_slice(), [StreamParseEvent::Rejected { .. }]));
+        assert!(matches!(
+            prose.as_slice(),
+            [StreamParseEvent::Rejected { .. }]
+        ));
     }
 
     #[test]
     fn labels_are_matched_in_any_case_and_with_decoration() {
-        for label in ["Send", "Delete…", "🗑 Delete", "Pay $12.99", "WYŚLIJ", "Usuń konto", "Kup teraz"] {
+        for label in [
+            "Send",
+            "Delete…",
+            "🗑 Delete",
+            "Pay $12.99",
+            "WYŚLIJ",
+            "Usuń konto",
+            "Kup teraz",
+        ] {
             assert!(is_consequential_label(label), "{label}");
         }
-        for label in ["", "Cancel", "Sender", "Send to back", "Kupony", "Payment methods"] {
+        for label in [
+            "",
+            "Cancel",
+            "Sender",
+            "Send to back",
+            "Kupony",
+            "Payment methods",
+        ] {
             assert!(!is_consequential_label(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn french_labels_need_authorization() {
+        for label in [
+            "Envoyer",
+            "Payer 5 000 FCFA",
+            "Supprimer définitivement",
+            "Passer la commande",
+        ] {
+            assert!(is_consequential_label(label), "{label}");
+            let step = serde_json::json!({ "name": label });
+            assert!(is_consequential_step("click", &step), "{label}");
+        }
+        for label in ["Annuler", "Éléments envoyés", "Moyens de paiement"] {
+            assert!(!is_consequential_label(label), "{label}");
+        }
+        for label in [
+            "Écrire un message",
+            "Ajouter un commentaire…",
+            "Répondre à Aïcha",
+        ] {
+            assert!(is_message_field(label), "{label}");
+        }
+        for label in ["Rechercher dans les messages", "Search messages"] {
+            assert!(!is_message_field(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn chinese_labels_need_authorization() {
+        for label in [
+            "发送",
+            "立即支付",
+            "支付 ¥99",
+            "永久删除",
+            "🗑 删除文件",
+            "提交订单",
+        ] {
+            assert!(is_consequential_label(label), "{label}");
+            let step = serde_json::json!({ "name": label });
+            assert!(is_consequential_step("click", &step), "{label}");
+        }
+        for label in ["取消", "保存", "搜索", "置于底层"] {
+            assert!(!is_consequential_label(label), "{label}");
+        }
+        for label in ["输入消息", "写评论", "发布你的回复"] {
+            assert!(is_message_field(label), "{label}");
+        }
+        for label in ["搜索消息", "搜索推特"] {
+            assert!(!is_message_field(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn romanian_labels_need_authorization_with_and_without_diacritics() {
+        for label in [
+            "Trimite",
+            "TRIMITE",
+            "Trimiteți",
+            "Trimite mesajul",
+            "Șterge",
+            "Şterge",
+            "Sterge",
+            "Ștergeți definitiv",
+            "🗑 Șterge",
+            "Elimină din coș",
+            "Plătește",
+            "Plateste 120 lei",
+            "Cumpără acum",
+            "Finalizează comanda",
+            "Publică",
+            "Postează",
+            "Comandă",
+        ] {
+            assert!(is_consequential_label(label), "{label}");
+        }
+        for label in [
+            "Anulează",
+            "Trimise",
+            "Mesaje trimise",
+            "Trimite în spate",
+            "Plăți",
+            "Publicații",
+            "Comenzile mele",
+            "Coș",
+            "Răspunde",
+            "Salvează",
+        ] {
+            assert!(!is_consequential_label(label), "{label}");
+        }
+        for label in ["Scrie un mesaj", "Adaugă un comentariu…", "Răspunde-i Anei"] {
+            assert!(is_message_field(label), "{label}");
+        }
+        for label in ["Caută în mesaje", "Căutați mesaje", "Titlu"] {
+            assert!(!is_message_field(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn german_labels_need_authorization_with_the_verb_first_or_last() {
+        for label in [
+            "Senden",
+            "SENDEN",
+            "Senden (Strg+Eingabe)",
+            "Nachricht senden",
+            "Abschicken",
+            "🗑 Löschen",
+            "LÖSCHEN",
+            "Endgültig löschen",
+            "Entfernen",
+            "Jetzt kaufen",
+            "Zahlungspflichtig bestellen",
+            "Bestellung aufgeben",
+            "Mit PayPal bezahlen",
+            "Überweisen",
+            "Veröffentlichen",
+        ] {
+            assert!(is_consequential_label(label), "{label}");
+        }
+        for label in [
+            "Abbrechen",
+            "Gesendet",
+            "Absender",
+            "Meine Bestellungen",
+            "Gelöschte Elemente",
+            "Kaufberatung",
+            "Offene Posten",
+            "In den Hintergrund senden",
+            "Nach hinten senden",
+            "In den Einkaufswagen",
+        ] {
+            assert!(!is_consequential_label(label), "{label}");
+        }
+        for label in [
+            "Nachricht schreiben",
+            "Direktnachricht an Anna",
+            "Kommentieren…",
+            "Antworten",
+        ] {
+            assert!(is_message_field(label), "{label}");
+        }
+        for label in [
+            "Nachrichten durchsuchen",
+            "Suche in Nachrichten",
+            "Benachrichtigungen",
+            "Verantwortlich",
+        ] {
+            assert!(!is_message_field(label), "{label}");
         }
     }
 
     #[test]
     fn mac_send_and_delete_shortcuts_need_authorization() {
         for keys in ["cmd+enter", "Cmd+Return", "cmd+option+delete", "ctrl+enter"] {
-            assert!(is_consequential_step("hotkey", &serde_json::json!({"keys": keys})), "{keys}");
+            assert!(
+                is_consequential_step("hotkey", &serde_json::json!({"keys": keys})),
+                "{keys}"
+            );
         }
-        assert!(!is_consequential_step("hotkey", &serde_json::json!({"keys": "cmd+c"})));
+        assert!(!is_consequential_step(
+            "hotkey",
+            &serde_json::json!({"keys": "cmd+c"})
+        ));
     }
 
     #[test]
@@ -1049,11 +1495,37 @@ mod tests {
         let mut p = StreamingActionParser::new();
         let e1 = p.push_chunk(r#"{"steps":[{"tool":"scroll","args":{"direction":"down"}}"#);
         assert_eq!(e1.len(), 1);
-        assert!(matches!(&e1[0], StreamParseEvent::Action(a) if a.seq == 1 && a.step.tool == "scroll"));
+        assert!(
+            matches!(&e1[0], StreamParseEvent::Action(a) if a.seq == 1 && a.step.tool == "scroll")
+        );
         let e2 = p.push_chunk(r#",{"tool":"run_shell","args":{}}]}"#);
         assert!(matches!(e2.as_slice(), [StreamParseEvent::Rejected { .. }]));
         assert!(p.has_failed());
         // Already-validated seq 1 is still accounted for via last_seq() so caller discards ONLY unexecuted steps!
         assert_eq!(p.last_seq(), 1);
+    }
+
+    #[test]
+    fn long_stream_of_small_records_is_not_rejected_by_cumulative_size() {
+        // Regression: the 256 KiB cap used to bound total stream bytes
+        // because the consumed prefix was never drained, so many small
+        // valid records were rejected mid-stream.
+        let mut p = StreamingActionParser::new();
+        let filler = "x".repeat(1024);
+        let mut actions = 0usize;
+        for seq in 1..=400u64 {
+            let line = format!("{{\"seq\":{seq},\"op\":\"type_text\",\"text\":\"{filler}\"}}\n");
+            for event in p.push_chunk(&line) {
+                assert!(
+                    !matches!(event, StreamParseEvent::Rejected { .. }),
+                    "rejected at seq {seq}"
+                );
+                if matches!(event, StreamParseEvent::Action(_)) {
+                    actions += 1;
+                }
+            }
+        }
+        assert_eq!(actions, 400);
+        assert!(!p.has_failed());
     }
 }

@@ -1,8 +1,8 @@
 use crate::vad::SimpleVad;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
+use ort::environment::Environment;
 use ort::session::Session;
 use ort::value::Tensor;
-use ort::environment::Environment;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -19,7 +19,9 @@ fn find_onnxruntime_dll(model: &Path) -> Option<PathBuf> {
         .unwrap_or_else(|_| r"C:\Users\alish\AppData\Local".to_string());
     let candidates = [
         model.with_file_name("onnxruntime.dll"),
-        PathBuf::from(r"C:\AppsNew\LocalJarvis\.venv\Lib\site-packages\onnxruntime\capi\onnxruntime.dll"),
+        PathBuf::from(
+            r"C:\AppsNew\LocalJarvis\.venv\Lib\site-packages\onnxruntime\capi\onnxruntime.dll",
+        ),
         PathBuf::from(format!(r"{local_app_data}\Handy\onnxruntime.dll")),
     ];
     candidates.into_iter().find(|p| p.is_file())
@@ -34,7 +36,10 @@ fn ensure_ort_env(model: &Path) -> Result<Environment> {
             .map_err(|e| format!("ort::init_from({}): {e}", dll.display()))?
             .build()
             .map_err(|e| format!("ort::EnvironmentBuilder::build: {e}"))?;
-        tracing::info!("Loaded native ONNX Runtime dynamically from {}", dll.display());
+        tracing::info!(
+            "Loaded native ONNX Runtime dynamically from {}",
+            dll.display()
+        );
         Ok(env)
     });
     match res {
@@ -60,7 +65,10 @@ pub struct SileroVad {
 impl SileroVad {
     pub fn load(model_path: &Path, silence_ms: u64, frame_ms: u64) -> Result<Self> {
         if !model_path.is_file() {
-            return Err(anyhow!("silero_vad.onnx not found at {}", model_path.display()));
+            return Err(anyhow!(
+                "silero_vad.onnx not found at {}",
+                model_path.display()
+            ));
         }
         let env = ensure_ort_env(model_path)?;
         let session = Session::builder(&env)
@@ -104,7 +112,10 @@ impl SileroVad {
     /// Returns `(is_voiced_now, rms, speech_prob, utterance_ended)`.
     pub fn process(&mut self, frame: &[f32]) -> Result<(bool, f32, f32, bool)> {
         if frame.len() != 512 {
-            return Err(anyhow!("SileroVad expects 512-sample frames, got {}", frame.len()));
+            return Err(anyhow!(
+                "SileroVad expects 512-sample frames, got {}",
+                frame.len()
+            ));
         }
         let sum_sq: f32 = frame.iter().map(|s| s * s).sum();
         let rms = (sum_sq / frame.len() as f32).sqrt();

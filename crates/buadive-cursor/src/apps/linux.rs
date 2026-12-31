@@ -107,8 +107,9 @@ fn alias_targets() -> Vec<&'static str> {
 }
 pub(super) fn open_private(url: &str) -> Result<Option<&'static str>> {
     anyhow::ensure!(
-        url.starts_with("https://") || url.starts_with("http://"),
-        "Expected web URL"
+        (url.starts_with("https://") || url.starts_with("http://"))
+            && !url.chars().any(|c| c.is_control() || c.is_whitespace()),
+        "Expected safe http/https URL"
     );
     for (app, flag) in [
         ("firefox", "--private-window"),

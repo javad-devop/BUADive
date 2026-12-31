@@ -24,7 +24,10 @@ async fn live_benchmark_concurrent_precompaction_on_antigravity_acp() {
         .warm_up_session(kind.clone(), model, ReasoningEffort::Low, sys)
         .await
         .expect("warm_up_session failed");
-    println!("[BENCH] Initial warm_up_session: {}ms", t0.elapsed().as_millis());
+    println!(
+        "[BENCH] Initial warm_up_session: {}ms",
+        t0.elapsed().as_millis()
+    );
 
     let turn1 = engine
         .send_turn(
@@ -112,7 +115,13 @@ CURRENT ACTIVE GOAL: Continue working seamlessly."#;
     let bg_compact = tokio::spawn(async move {
         let t = Instant::now();
         let res = bg_engine_c
-            .compact_context(&ProviderKind::Antigravity, &bg_byok_c, model, compact_sys, digest)
+            .compact_context(
+                &ProviderKind::Antigravity,
+                &bg_byok_c,
+                model,
+                compact_sys,
+                digest,
+            )
             .await;
         (t.elapsed().as_millis() as u64, res)
     });
@@ -186,8 +195,14 @@ CURRENT ACTIVE GOAL: Continue working seamlessly."#;
     let summary = compact_res
         .expect("background compact_context failed")
         .expect("background compact_context returned None");
-    println!("[BENCH] Background sidecar compaction finished in {}ms:\n{}\n", compact_ms, summary);
-    println!("[BENCH] Background standby warm-up finished in {}ms", warm_ms);
+    println!(
+        "[BENCH] Background sidecar compaction finished in {}ms:\n{}\n",
+        compact_ms, summary
+    );
+    println!(
+        "[BENCH] Background standby warm-up finished in {}ms",
+        warm_ms
+    );
 
     // Turn 10 ROLLOVER: pop pre-warmed standby session + splice watermarked summary + Turn 8 delta!
     let rollover_prompt = format!(

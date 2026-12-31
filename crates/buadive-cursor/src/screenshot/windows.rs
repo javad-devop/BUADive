@@ -1,11 +1,11 @@
 //! GDI screen capture.
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{
-    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
-    GetMonitorInfoW, MonitorFromWindow, ReleaseDC, SelectObject, SetBrushOrgEx, SetStretchBltMode,
-    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, COLORONCOLOR, DIB_RGB_COLORS, HALFTONE, HDC,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST, SRCCOPY,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, COLORONCOLOR, CreateCompatibleBitmap,
+    CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
+    HALFTONE, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY,
+    SelectObject, SetBrushOrgEx, SetStretchBltMode, StretchBlt,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetSystemMetrics, GetWindowRect, IsIconic, SM_CXSCREEN, SM_CYSCREEN,
@@ -32,12 +32,23 @@ pub(crate) fn foreground_hwnd() -> Option<isize> {
 pub(crate) fn window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
     let mut r = RECT::default();
     unsafe { GetWindowRect(as_hwnd(hwnd), &mut r) }.ok()?;
-    (r.right - r.left > 40 && r.bottom - r.top > 40)
-        .then_some((r.left, r.top, r.right - r.left, r.bottom - r.top))
+    (r.right - r.left > 40 && r.bottom - r.top > 40).then_some((
+        r.left,
+        r.top,
+        r.right - r.left,
+        r.bottom - r.top,
+    ))
 }
 
 pub(crate) fn primary_screen() -> (i32, i32, i32, i32) {
-    unsafe { (0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+    unsafe {
+        (
+            0,
+            0,
+            GetSystemMetrics(SM_CXSCREEN),
+            GetSystemMetrics(SM_CYSCREEN),
+        )
+    }
 }
 
 pub(super) fn screen_of(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
@@ -45,12 +56,17 @@ pub(super) fn screen_of(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
-    unsafe { GetMonitorInfoW(MonitorFromWindow(as_hwnd(hwnd), MONITOR_DEFAULTTONEAREST), &mut mi) }
-        .as_bool()
-        .then(|| {
-            let r = mi.rcMonitor;
-            (r.left, r.top, r.right - r.left, r.bottom - r.top)
-        })
+    unsafe {
+        GetMonitorInfoW(
+            MonitorFromWindow(as_hwnd(hwnd), MONITOR_DEFAULTTONEAREST),
+            &mut mi,
+        )
+    }
+    .as_bool()
+    .then(|| {
+        let r = mi.rcMonitor;
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    })
 }
 
 /// Hardware/GDI downscale directly from the DWM desktop DC into a compact `out_w x out_h` DIB.
@@ -100,17 +116,7 @@ pub(crate) fn capture_scaled_bgra(
         // Works for Chromium, Electron, WinUI 3, UWP, AND OpenGL/Vulkan 3D viewports (Blender)!
         if !is_minimized {
             captured = StretchBlt(
-                dst_dc,
-                0,
-                0,
-                out_w,
-                out_h,
-                screen_dc,
-                left,
-                top,
-                width,
-                height,
-                SRCCOPY,
+                dst_dc, 0, 0, out_w, out_h, screen_dc, left, top, width, height, SRCCOPY,
             )
             .as_bool();
         }
@@ -178,7 +184,9 @@ pub(crate) fn capture_scaled_bgra(
         ReleaseDC(None, screen_dc);
 
         if !captured || lines == 0 {
-            return Err(anyhow!("StretchBlt / PrintWindow / GetDIBits capture failed"));
+            return Err(anyhow!(
+                "StretchBlt / PrintWindow / GetDIBits capture failed"
+            ));
         }
         Ok(pixels)
     }

@@ -8,8 +8,8 @@
 
 use buadive_core::SteeringHub;
 use buadive_cursor::{
-    capture_raw_bgra_frame, mouse_click, CursorAnimator, RawBgraFrame, ScreenResolution,
-    ScreenshotScope,
+    CursorAnimator, RawBgraFrame, ScreenResolution, ScreenshotScope, capture_raw_bgra_frame,
+    mouse_click,
 };
 use buadive_uia::UiSnapshot;
 use std::time::{Duration, Instant};
@@ -85,9 +85,7 @@ pub fn requested(goal: &str) -> bool {
 
 pub fn is_tictactoe_window(snap: &UiSnapshot) -> bool {
     let title = snap.window.title.to_ascii_lowercase();
-    if title.contains("tic tac toe")
-        || title.contains("tic-tac-toe")
-        || title.contains("tictactoe")
+    if title.contains("tic tac toe") || title.contains("tic-tac-toe") || title.contains("tictactoe")
     {
         return true;
     }
@@ -119,7 +117,14 @@ pub fn is_draw(board: &[Cell; 9]) -> bool {
     winner(board).is_none() && board.iter().all(|&c| c != Cell::Empty)
 }
 
-fn minimax(board: &mut [Cell; 9], turn: Cell, me: Cell, depth: i32, mut alpha: i32, mut beta: i32) -> i32 {
+fn minimax(
+    board: &mut [Cell; 9],
+    turn: Cell,
+    me: Cell,
+    depth: i32,
+    mut alpha: i32,
+    mut beta: i32,
+) -> i32 {
     if let Some(w) = winner(board) {
         return if w == me { 10 - depth } else { depth - 10 };
     }
@@ -427,8 +432,10 @@ pub fn detect_google_board(frame: &RawBgraFrame) -> Option<DetectedBoard> {
 
             let center_fx = cx0 + cell_w * 0.5;
             let center_fy = cy0 + cell_h * 0.5;
-            let sx = frame.orig_left + (center_fx * frame.orig_width as f64 / w as f64).round() as i32;
-            let sy = frame.orig_top + (center_fy * frame.orig_height as f64 / h as f64).round() as i32;
+            let sx =
+                frame.orig_left + (center_fx * frame.orig_width as f64 / w as f64).round() as i32;
+            let sy =
+                frame.orig_top + (center_fy * frame.orig_height as f64 / h as f64).round() as i32;
             centers[idx] = (sx, sy);
         }
     }
@@ -436,7 +443,12 @@ pub fn detect_google_board(frame: &RawBgraFrame) -> Option<DetectedBoard> {
     Some(DetectedBoard {
         board,
         cell_centers: centers,
-        grid_px: (grid_x0 as u32, grid_y0 as u32, grid_x1 as u32, grid_y1 as u32),
+        grid_px: (
+            grid_x0 as u32,
+            grid_y0 as u32,
+            grid_x1 as u32,
+            grid_y1 as u32,
+        ),
     })
 }
 
@@ -579,12 +591,14 @@ pub async fn play_fast_google_game(
                 break;
             }
             tokio::time::sleep(Duration::from_millis(45)).await;
-            if let Ok(frame) = capture_raw_bgra_frame(ScreenResolution::P480, ScreenshotScope::Window)
+            if let Ok(frame) =
+                capture_raw_bgra_frame(ScreenResolution::P480, ScreenshotScope::Window)
             {
                 if let Some(fresh) = detect_google_board(&frame) {
                     let cur_opp = fresh.board.iter().filter(|&&c| c == opp_side).count();
                     let cur_me = fresh.board.iter().filter(|&&c| c == my_side).count();
-                    if cur_opp > prev_opp || winner(&fresh.board).is_some() || is_draw(&fresh.board) {
+                    if cur_opp > prev_opp || winner(&fresh.board).is_some() || is_draw(&fresh.board)
+                    {
                         // Brief 45ms settle so opponent's stroke animation finishes before next click
                         tokio::time::sleep(Duration::from_millis(45)).await;
                         if let Ok(settled) =
@@ -601,7 +615,13 @@ pub async fn play_fast_google_game(
                         break;
                     }
                     // Update state if our mark appeared while waiting for opponent
-                    if cur_me > expected_after.iter().filter(|&&c| c == my_side).count().saturating_sub(1) {
+                    if cur_me
+                        > expected_after
+                            .iter()
+                            .filter(|&&c| c == my_side)
+                            .count()
+                            .saturating_sub(1)
+                    {
                         state = fresh;
                     }
                 } else {
@@ -622,7 +642,8 @@ pub async fn play_fast_google_game(
         }
         if !saw_reply {
             // Re-read board once more; if our click didn't register (still empty), retry cleanly
-            if let Ok(frame) = capture_raw_bgra_frame(ScreenResolution::P480, ScreenshotScope::Window)
+            if let Ok(frame) =
+                capture_raw_bgra_frame(ScreenResolution::P480, ScreenshotScope::Window)
             {
                 if let Some(fresh) = detect_google_board(&frame) {
                     state = fresh;
@@ -738,7 +759,9 @@ mod tests {
         assert!(is_google_teal(77, 190, 172)); // Display P3 / Windows color-managed teal
         assert!(is_dark_grid_teal(79, 165, 152));
         assert!(is_dark_grid_teal(80, 137, 128));
-        assert!(requested("Uh, can you open tic-tac-toe on browser and play it for me?"));
+        assert!(requested(
+            "Uh, can you open tic-tac-toe on browser and play it for me?"
+        ));
         assert!(!requested("Open tic-tac-toe"));
     }
 }
